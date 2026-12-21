@@ -4,7 +4,7 @@
   "framework": "vite",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!assets/|src/assets/|programme-prosmed\\.pdf).*)",
       "destination": "/index.html"
     }
   ],

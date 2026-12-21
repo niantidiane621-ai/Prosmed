@@ -232,8 +232,13 @@ async function drawPhotoJob(
     const tCtx = tempCanvas.getContext('2d');
     if (!tCtx) return;
 
-    if (job.filter && job.filter !== 'none' && !job.grayscale && 'filter' in tCtx) {
-      tCtx.filter = job.filter;
+    if (job.filter && job.filter !== 'none' && 'filter' in tCtx) {
+      const effectiveFilter = job.grayscale
+        ? job.filter.replace(/grayscale\([^)]*\)/g, '').trim()
+        : job.filter;
+      if (effectiveFilter) {
+        tCtx.filter = effectiveFilter;
+      }
     }
 
     if (job.objectFit === 'contain') {

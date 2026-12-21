@@ -12,6 +12,8 @@ import {
   FileDown,
   CloudUpload,
   AlertTriangle,
+  Image as ImageIcon,
+  Maximize2,
 } from 'lucide-react';
 import { downloadProgrammePdf, saveProgrammePdfToServer } from '../utils/programmePdf';
 import type {
@@ -25,10 +27,14 @@ import {
   COLOR_PALETTES,
   DEFAULT_AUTHORITIES_PHOTO_URL,
   DEFAULT_PORTRAIT_URL,
+  FACULTY_COURTYARD_URL,
   FONT_PAIRINGS,
   FORMAT_DIMENSIONS,
+  GALA_BG_PRESETS,
   SLOGAN_PRESETS,
+  buildVercelProgrammeUrl,
   isUnreachableQrUrl,
+  normalizeQrUrl,
   resolveActivePalette,
 } from '../data/presets';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
@@ -43,6 +49,7 @@ interface EditorPanelProps {
   voiceNoteFileName: string | null;
   onSaveVoiceNote: (blob: Blob, fileName: string) => void;
   onRemoveVoiceNote: () => void;
+  focusQrSignal?: number;
 }
 
 type EditorTab = 'identite' | 'message' | 'design' | 'programme';
@@ -76,6 +83,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   voiceNoteFileName,
   onSaveVoiceNote,
   onRemoveVoiceNote,
+  focusQrSignal = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<EditorTab>('identite');
   const [isDraggingAudio, setIsDraggingAudio] = useState(false);
@@ -83,14 +91,30 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [savingPdfServer, setSavingPdfServer] = useState(false);
+  const [vercelInput, setVercelInput] = useState(() => {
+    const match = (state.qrUrl || '').match(/^https?:\/\/([a-z0-9-]+)\.vercel\.app/i);
+    return match ? match[1] : '';
+  });
   const photoInputRef = useRef<HTMLInputElement>(null);
   const secondaryPhotoInputRef = useRef<HTMLInputElement>(null);
+  const galaBgInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const qrInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordingChunksRef = useRef<Blob[]>([]);
   const recordingTimerRef = useRef<number | null>(null);
   const activePalette = resolveActivePalette(state);
+
+  useEffect(() => {
+    if (focusQrSignal > 0) {
+      setActiveTab('message');
+      window.setTimeout(() => {
+        qrInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        qrInputRef.current?.focus();
+      }, 60);
+    }
+  }, [focusQrSignal]);
 
   useEffect(() => {
     return () => {
@@ -163,7 +187,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
 
   const handleImageUpload = (
     e: React.ChangeEvent<HTMLInputElement>,
-    target: 'photo' | 'secondary' | 'logo'
+    target: 'photo' | 'secondary' | 'logo' | 'galaBg'
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -189,6 +213,13 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           secondaryPhotoOffsetY: 35,
         });
         onNotify('Photo avec autorités mise à jour.');
+      } else if (target === 'galaBg') {
+        onUpdateState({
+          galaBgPhotoUrl: result,
+          showGalaBgPhoto: true,
+          galaBgOffsetY: 35,
+        });
+        onNotify('Photo d’arrière-plan fondu appliquée au mode Gala.');
       } else {
         onChange('logoUrl', result);
         onNotify('Logo de l’association importé.');
@@ -254,8 +285,235 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     onChange('roadmap', updated);
   };
 
+  const galaScaleValue = state.galaPhotoScale ?? 1.15;
+  const galaBgOpacityValue = state.galaBgOpacity ?? 0.3;
+  const galaBgBlurValue = state.galaBgBlur ?? 1.5;
+  const galaBgOffsetYValue = state.galaBgOffsetY ?? 35;
+
+  const renderGalaPhotoControls = () => (
+    <div className="space-y-4 rounded-xl border border-[#DDD5C5] bg-white p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#112545] flex items-center gap-1.5">
+          <Maximize2 className="w-3.5 h-3.5 text-[#B58B3E]" />
+          <span>Options du mode Gala</span>
+        </h3>
+        {(galaScaleValue !== 1.15 || state.showGalaBgPhoto) && (
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateState({
+                galaPhotoScale: 1.15,
+                showGalaBgPhoto: false,
+                galaBgPhotoUrl: FACULTY_COURTYARD_URL,
+                galaBgOpacity: 0.3,
+                galaBgBlur: 1.5,
+                galaBgOffsetY: 35,
+                galaBgGrayscale: false,
+              })
+            }
+            className="inline-flex items-center gap-1 text-[11px] text-[#5C5850] hover:text-[#131924] cursor-pointer"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Réinit.
+          </button>
+        )}
+      </div>
+
+      {/* Portrait frame enlargement slider */}
+      <div className="space-y-2">
+        <label className="block space-y-1">
+          <div className="flex items-center justify-between text-xs text-[#3D3A34]">
+            <span className="font-medium">Taille du portrait</span>
+            <span className="tabular-nums font-semibold text-[#112545]">
+              {Math.round(galaScaleValue * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0.85}
+            max={1.65}
+            step={0.05}
+            value={galaScaleValue}
+            onChange={(e) => onChange('galaPhotoScale', parseFloat(e.target.value))}
+            className="w-full accent-[#112545]"
+          />
+        </label>
+        <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFECE5] rounded-lg">
+          {[
+            { label: 'Classique', value: 1.0 },
+            { label: 'Grand', value: 1.3 },
+            { label: 'Très grand', value: 1.6 },
+          ].map((preset) => {
+            const active = Math.abs(galaScaleValue - preset.value) < 0.06;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => onChange('galaPhotoScale', preset.value)}
+                className={`py-1 px-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-white text-[#131924] shadow-xs'
+                    : 'text-[#5C5850] hover:text-[#131924]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <hr className="border-[#EFECE5]" />
+
+      {/* Faded background photo */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-[#3D3A34] flex items-center gap-1.5">
+            <ImageIcon className="w-3.5 h-3.5 text-[#B58B3E]" />
+            <span>Photo en arrière-plan fondu</span>
+          </span>
+          <input
+            type="checkbox"
+            checked={Boolean(state.showGalaBgPhoto)}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              onUpdateState({
+                showGalaBgPhoto: checked,
+                galaBgPhotoUrl: state.galaBgPhotoUrl || FACULTY_COURTYARD_URL,
+              });
+            }}
+            aria-label="Activer la photo en arrière-plan fondu"
+            className="w-4 h-4 accent-[#112545] rounded cursor-pointer"
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => galaBgInputRef.current?.click()}
+          className="w-full py-2 px-3 flex items-center justify-center gap-2 text-xs font-semibold text-[#112545] bg-[#FAF8F3] border border-[#DCD7CD] hover:border-[#112545] rounded-lg transition-colors cursor-pointer"
+        >
+          <Upload className="w-3.5 h-3.5 shrink-0" />
+          <span>Importer une photo d’arrière-plan</span>
+        </button>
+
+        {/* Quick curated background thumbnails */}
+        <div className="space-y-1.5">
+          <span className="block text-[11px] text-[#6B665D]">Ou choisir une photo de campagne</span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {GALA_BG_PRESETS.map((preset) => {
+              const selected = Boolean(state.showGalaBgPhoto) && state.galaBgPhotoUrl === preset.url;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() =>
+                    onUpdateState({
+                      galaBgPhotoUrl: preset.url,
+                      showGalaBgPhoto: true,
+                    })
+                  }
+                  className={`group relative overflow-hidden rounded-md border text-left transition-all cursor-pointer ${
+                    selected
+                      ? 'border-[#112545] ring-2 ring-[#112545]/25'
+                      : 'border-[#E4E0D8] hover:border-[#112545]'
+                  }`}
+                >
+                  <img
+                    src={preset.url}
+                    alt={preset.label}
+                    className="w-full h-11 object-cover block"
+                  />
+                  <span className="block px-1 py-0.5 text-[10px] font-medium truncate bg-[#FAF9F6] text-[#3D3A34]">
+                    {preset.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {state.showGalaBgPhoto && (
+          <div className="space-y-2.5 pt-1">
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-xs text-[#5C5850]">
+                <span>Intensité du fondu</span>
+                <span className="tabular-nums font-medium text-[#131924]">
+                  {Math.round(galaBgOpacityValue * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.08}
+                max={0.65}
+                step={0.02}
+                value={galaBgOpacityValue}
+                onChange={(e) => onChange('galaBgOpacity', parseFloat(e.target.value))}
+                className="w-full accent-[#112545]"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-xs text-[#5C5850]">
+                <span>Flou atmosphérique</span>
+                <span className="tabular-nums font-medium text-[#131924]">
+                  {galaBgBlurValue.toFixed(1)} px
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={8}
+                step={0.5}
+                value={galaBgBlurValue}
+                onChange={(e) => onChange('galaBgBlur', parseFloat(e.target.value))}
+                className="w-full accent-[#112545]"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-xs text-[#5C5850]">
+                <span>Cadrage vertical du fond</span>
+                <span className="tabular-nums font-medium text-[#131924]">
+                  {galaBgOffsetYValue}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={galaBgOffsetYValue}
+                onChange={(e) => onChange('galaBgOffsetY', parseInt(e.target.value, 10))}
+                className="w-full accent-[#112545]"
+              />
+            </label>
+
+            <label className="flex items-center justify-between py-0.5 cursor-pointer">
+              <span className="text-xs font-medium text-[#3D3A34]">
+                Fond en noir & blanc discret
+              </span>
+              <input
+                type="checkbox"
+                checked={Boolean(state.galaBgGrayscale)}
+                onChange={(e) => onChange('galaBgGrayscale', e.target.checked)}
+                className="w-4 h-4 accent-[#112545] rounded"
+              />
+            </label>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <aside className="flex flex-col h-full bg-[#FAF9F6] border-r border-[#E4E0D8]">
+      <input
+        ref={galaBgInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => handleImageUpload(e, 'galaBg')}
+      />
       {/* Segmented Tabs */}
       <div className="px-4 pt-4 pb-3 border-b border-[#E8E4DC] shrink-0">
         <div
@@ -423,6 +681,8 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 </label>
               </div>
             </section>
+
+            {state.template === 'gala' && renderGalaPhotoControls()}
 
             <hr className="border-[#E8E4DC]" />
 
@@ -773,17 +1033,85 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700 mt-0.5" />
                     <div>
-                      <strong>Adresse non publiée :</strong> tant que le site n’est pas mis en ligne sur Vercel ou publié, les liens de l’aperçu affichent une erreur sur téléphone. Collez ici votre vraie adresse Vercel (ou un lien Google Drive de votre PDF).
+                      <strong>Adresse non publiée :</strong> entrez ci-dessous le nom de votre projet Vercel pour générer votre lien <strong>.vercel.app</strong> (après déploiement sur Vercel, le QR s’ouvrira sans erreur sur tous les téléphones).
                     </div>
                   </div>
                 </div>
               )}
 
+              {/* Quick .vercel.app domain helper */}
+              <div className="rounded-lg border border-[#DCD7CD] bg-white p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#112545]">
+                    Lien rapide Vercel (.vercel.app)
+                  </span>
+                  {state.qrUrl.includes('.vercel.app') && (
+                    <span className="text-[10px] font-semibold text-emerald-700">
+                      .vercel.app actif
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center rounded-lg border border-[#DCD7CD] bg-[#FAF9F6] overflow-hidden focus-within:border-[#112545]">
+                  <input
+                    ref={qrInputRef}
+                    type="text"
+                    value={vercelInput}
+                    onChange={(e) => setVercelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const built = buildVercelProgrammeUrl(vercelInput, 'programme');
+                        if (built) {
+                          onChange('qrUrl', built);
+                          onNotify(`QR code réglé sur ${built}`);
+                        }
+                      }
+                    }}
+                    placeholder="nom-de-votre-projet"
+                    aria-label="Nom de votre projet Vercel"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white focus:outline-none"
+                  />
+                  <span className="px-2 py-1.5 text-[11px] font-medium text-[#5C5850] bg-[#EFECE5] border-l border-[#DCD7CD] whitespace-nowrap">
+                    .vercel.app
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!vercelInput.trim()}
+                    onClick={() => {
+                      const built = buildVercelProgrammeUrl(vercelInput, 'programme');
+                      if (built) {
+                        onChange('qrUrl', built);
+                        onNotify('QR code réglé sur la page Programme (.vercel.app).');
+                      }
+                    }}
+                    className="py-1.5 px-2 text-[11px] font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-45 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Page programme
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!vercelInput.trim()}
+                    onClick={() => {
+                      const built = buildVercelProgrammeUrl(vercelInput, 'pdf');
+                      if (built) {
+                        onChange('qrUrl', built);
+                        onNotify('QR code réglé sur le PDF (.vercel.app).');
+                      }
+                    }}
+                    className="py-1.5 px-2 text-[11px] font-semibold text-[#112545] bg-[#FAF8F3] border border-[#DCD7CD] hover:border-[#112545] disabled:opacity-45 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    PDF direct
+                  </button>
+                </div>
+              </div>
+
               <label className="block space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[#3D3A34] flex items-center gap-1.5">
                     <QrCode className="w-3.5 h-3.5 text-[#6B665D]" />
-                    Lien du QR code
+                    Lien complet du QR code
                   </span>
                   <div className="flex items-center gap-2">
                     {typeof window !== 'undefined' && !window.location.hostname.startsWith('ais-dev-') && (
@@ -796,7 +1124,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                         }}
                         className="text-[11px] font-medium text-[#112545] hover:underline cursor-pointer"
                       >
-                        Tout le programme
+                        Utiliser ce site
                       </button>
                     )}
                     {state.qrUrl && /^https?:\/\//.test(state.qrUrl.trim()) && (
@@ -814,35 +1142,48 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 <input
                   type="url"
                   value={state.qrUrl}
-                  onChange={(e) => onChange('qrUrl', e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    onChange('qrUrl', next);
+                    const match = next.match(/^https?:\/\/([a-z0-9-]+)\.vercel\.app/i);
+                    if (match) setVercelInput(match[1]);
+                  }}
+                  onBlur={(e) => {
+                    const normalized = normalizeQrUrl(e.target.value);
+                    if (normalized && normalized !== state.qrUrl) {
+                      onChange('qrUrl', normalized);
+                    }
+                  }}
                   placeholder="https://mon-site.vercel.app/#programme"
                   className="w-full px-3 py-2 text-xs bg-white border border-[#DCD7CD] rounded-lg focus:outline-none focus:border-[#112545]"
                 />
               </label>
 
-              <button
-                type="button"
-                disabled={savingPdfServer || generatingPdf}
-                onClick={async () => {
-                  setSavingPdfServer(true);
-                  try {
-                    await saveProgrammePdfToServer(state);
-                    onNotify('Brochure PDF (2 pages) mise à jour sur le serveur.');
-                  } catch {
-                    onNotify('Impossible d’enregistrer le PDF sur le serveur pour le moment.');
-                  } finally {
-                    setSavingPdfServer(false);
-                  }
-                }}
-                className="w-full py-2 px-3 flex items-center justify-center gap-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
-              >
-                <CloudUpload className="w-3.5 h-3.5" />
-                <span>
-                  {savingPdfServer
-                    ? 'Enregistrement…'
-                    : 'Mettre à jour la brochure PDF sur le serveur'}
-                </span>
-              </button>
+              {typeof window !== 'undefined' && !window.location.hostname.endsWith('.vercel.app') && (
+                <button
+                  type="button"
+                  disabled={savingPdfServer || generatingPdf}
+                  onClick={async () => {
+                    setSavingPdfServer(true);
+                    try {
+                      await saveProgrammePdfToServer(state);
+                      onNotify('Brochure PDF (2 pages) mise à jour sur le serveur.');
+                    } catch {
+                      onNotify('Impossible d’enregistrer le PDF sur le serveur pour le moment.');
+                    } finally {
+                      setSavingPdfServer(false);
+                    }
+                  }}
+                  className="w-full py-2 px-3 flex items-center justify-center gap-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                >
+                  <CloudUpload className="w-3.5 h-3.5" />
+                  <span>
+                    {savingPdfServer
+                      ? 'Enregistrement…'
+                      : 'Mettre à jour la brochure PDF sur le serveur'}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -951,6 +1292,9 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                   );
                 })}
               </div>
+              {state.template === 'gala' && (
+                <div className="pt-2">{renderGalaPhotoControls()}</div>
+              )}
             </section>
 
             <hr className="border-[#E8E4DC]" />

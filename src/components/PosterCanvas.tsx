@@ -6,9 +6,9 @@ import {
   POETIC_COUPLET_LINE_1,
   POETIC_COUPLET_LINE_2,
   TOP_CAMPAIGN_MOTTO,
-  getSafeProgrammeFallbackUrl,
   resolveActiveFont,
   resolveActivePalette,
+  resolveEffectiveQrUrl,
 } from '../data/presets';
 import { ProsmedEmblem } from './ProsmedEmblem';
 
@@ -400,6 +400,80 @@ const SecondaryPhotoStrip: React.FC<SecondaryPhotoStripProps> = ({
   );
 };
 
+interface GalaBackgroundPhotoProps {
+  src: string;
+  opacity: number;
+  blur: number;
+  offsetY: number;
+  grayscale: boolean;
+  darkCanvas: string;
+}
+
+const GalaBackgroundPhoto: React.FC<GalaBackgroundPhotoProps> = ({
+  src,
+  opacity,
+  blur,
+  offsetY,
+  grayscale,
+  darkCanvas,
+}) => {
+  const [imgError, setImgError] = useState(false);
+
+  React.useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
+  if (!src || imgError) return null;
+
+  const filterParts: string[] = [];
+  if (grayscale) filterParts.push('grayscale(100%)');
+  if (blur > 0) filterParts.push(`blur(${blur}px)`);
+  filterParts.push('contrast(1.06)', 'brightness(0.92)');
+
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        overflow: 'hidden',
+        pointerEvents: 'none',
+        zIndex: 0,
+      }}
+    >
+      <img
+        src={src}
+        alt=""
+        data-export-layer="underlay"
+        referrerPolicy="no-referrer"
+        onError={() => setImgError(true)}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          objectPosition: `50% ${offsetY}%`,
+          opacity,
+          transform: blur > 0 ? 'scale(1.06)' : 'none',
+          transformOrigin: `50% ${offsetY}%`,
+          filter: filterParts.join(' '),
+          display: 'block',
+        }}
+      />
+      {/* Soft faded scrim melting the photo seamlessly into the Gala canvas */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: `linear-gradient(180deg, ${hexToRgba(darkCanvas, 0.72)} 0%, ${hexToRgba(darkCanvas, 0.24)} 34%, ${hexToRgba(darkCanvas, 0.42)} 68%, ${hexToRgba(darkCanvas, 0.86)} 100%), radial-gradient(ellipse 80% 72% at 50% 42%, rgba(0,0,0,0) 24%, ${hexToRgba(darkCanvas, 0.68)} 100%)`,
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+};
+
 interface PoeticBandProps {
   fontFamily: string;
   textColor: string;
@@ -461,10 +535,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   const dims = FORMAT_DIMENSIONS[state.format];
   const isSquare = state.format === 'square';
   const isStory = state.format === 'story';
-  const safeQrValue =
-    state.qrUrl && state.qrUrl.trim().length > 0
-      ? state.qrUrl.trim()
-      : getSafeProgrammeFallbackUrl();
+  const safeQrValue = resolveEffectiveQrUrl(state.qrUrl);
 
   const qrSize = isSquare ? 68 : isStory ? 80 : 76;
 
@@ -1504,33 +1575,74 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   // Deep sovereign dark canvas with centered sculptural portrait & champagne ink
   // ===========================================================================
   const hasGalaSecondary = Boolean(state.showSecondaryPhoto && state.secondaryPhotoUrl);
-  const galaPad = isSquare ? (hasGalaSecondary ? 24 : 32) : isStory ? (hasGalaSecondary ? 28 : 34) : hasGalaSecondary ? 28 : 40;
+  const hasGalaBg = Boolean(state.showGalaBgPhoto && state.galaBgPhotoUrl);
+  const galaScale = Math.max(0.85, Math.min(1.65, state.galaPhotoScale ?? 1.15));
+  const expandT = Math.max(0, Math.min(1, (galaScale - 1.0) / 0.65));
+  const lerp = (a: number, b: number, t: number) => Math.round((a + (b - a) * t) * 10) / 10;
+
+  const galaPad = isSquare
+    ? Math.round(lerp(hasGalaSecondary ? 24 : 30, hasGalaSecondary ? 16 : 20, expandT))
+    : isStory
+      ? Math.round(lerp(hasGalaSecondary ? 26 : 32, hasGalaSecondary ? 18 : 22, expandT))
+      : Math.round(lerp(hasGalaSecondary ? 28 : 36, hasGalaSecondary ? 18 : 20, expandT));
+
   const galaShape = getBorderRadiusForShape(state.photoShape, true);
-  const galaPhotoSize = isSquare
+  const baseGalaW = isSquare
     ? hasGalaSecondary
-      ? 112
-      : 162
+      ? 122
+      : 168
     : isStory
       ? hasGalaSecondary
-        ? 182
+        ? 188
         : 244
       : hasGalaSecondary
-        ? 148
-        : 204;
-  const galaPhotoHeight =
-    state.photoShape === 'circle'
-      ? galaPhotoSize
-      : isSquare
-        ? hasGalaSecondary
-          ? 114
-          : 174
-        : isStory
-          ? hasGalaSecondary
-            ? 194
-            : 282
-          : hasGalaSecondary
-            ? 152
-            : 230;
+        ? 158
+        : 210;
+  const baseGalaH = isSquare
+    ? hasGalaSecondary
+      ? 126
+      : 182
+    : isStory
+      ? hasGalaSecondary
+        ? 202
+        : 282
+      : hasGalaSecondary
+        ? 164
+        : 238;
+  const maxGalaW = isSquare
+    ? hasGalaSecondary
+      ? 214
+      : 272
+    : isStory
+      ? hasGalaSecondary
+        ? 312
+        : 376
+      : hasGalaSecondary
+        ? 286
+        : 346;
+  const maxGalaH = isSquare
+    ? hasGalaSecondary
+      ? 200
+      : 258
+    : isStory
+      ? hasGalaSecondary
+        ? 326
+        : 412
+      : hasGalaSecondary
+        ? 282
+        : 368;
+
+  const scaledGalaW = Math.min(maxGalaW, Math.round(baseGalaW * galaScale));
+  const scaledGalaH = Math.min(maxGalaH, Math.round(baseGalaH * galaScale));
+  const galaPhotoSize = state.photoShape === 'circle' ? Math.min(scaledGalaW, scaledGalaH) : scaledGalaW;
+  const galaPhotoHeight = state.photoShape === 'circle' ? galaPhotoSize : scaledGalaH;
+
+  const galaEmblemSize = Math.round(lerp(isSquare ? 56 : 64, isSquare ? 40 : 46, expandT));
+  const galaNameSize = lerp(isSquare ? 38 : isStory ? 44 : 45, isSquare ? 30 : isStory ? 35 : 35, expandT);
+  const galaSloganSize = lerp(isSquare ? 15.2 : 17.2, isSquare ? 13.5 : 14.8, expandT);
+  const galaPillarPadY = Math.round(lerp(isSquare ? 7 : isStory ? 6 : 9, isSquare ? 5 : 5, expandT));
+  const galaSecondaryThumbH = Math.round(lerp(isSquare ? 48 : 54, isSquare ? 38 : 42, expandT));
+  const galaQrSize = Math.round(lerp(isSquare ? 62 : 72, isSquare ? 54 : 60, expandT));
 
   return (
     <div
@@ -1551,6 +1663,18 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         boxSizing: 'border-box',
       }}
     >
+      {/* Optional faded background photo blended into the Gala canvas */}
+      {hasGalaBg && (
+        <GalaBackgroundPhoto
+          src={state.galaBgPhotoUrl}
+          opacity={Math.max(0.05, Math.min(0.7, state.galaBgOpacity ?? 0.3))}
+          blur={Math.max(0, Math.min(12, state.galaBgBlur ?? 1.5))}
+          offsetY={Math.max(0, Math.min(100, state.galaBgOffsetY ?? 35))}
+          grayscale={Boolean(state.galaBgGrayscale || state.photoGrayscale)}
+          darkCanvas={palette.darkCanvas}
+        />
+      )}
+
       {/* Subtle oversized seal watermark for deep ceremonial texture */}
       <div
         aria-hidden="true"
@@ -1559,8 +1683,9 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           top: '44%',
           left: '50%',
           transform: 'translate(-50%, -50%)',
-          opacity: 0.055,
+          opacity: hasGalaBg ? 0.028 : 0.055,
           pointerEvents: 'none',
+          zIndex: 1,
         }}
       >
         <ProsmedEmblem
@@ -1578,27 +1703,31 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         style={{
           position: 'absolute',
           inset: 14,
-          border: `1px solid ${hexToRgba(palette.accent, 0.4)}`,
+          border: `1px solid ${hexToRgba(palette.accent, 0.44)}`,
           pointerEvents: 'none',
+          zIndex: 1,
         }}
       />
       <div
         style={{
           position: 'absolute',
           inset: 20,
-          border: `1px solid ${hexToRgba('#FFFFFF', 0.1)}`,
+          border: `1px solid ${hexToRgba('#FFFFFF', 0.12)}`,
           pointerEvents: 'none',
+          zIndex: 1,
         }}
       />
 
       {/* Top Symmetrical Emblem & Masthead */}
       <div
         style={{
+          position: 'relative',
+          zIndex: 2,
           width: '100%',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: 6,
+          gap: Math.round(lerp(6, 3, expandT)),
           textAlign: 'center',
           flexShrink: 0,
         }}
@@ -1609,7 +1738,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             logoUrl={state.logoUrl}
             primaryColor={palette.primary}
             accentColor={palette.accent}
-            size={isSquare ? 58 : 66}
+            size={galaEmblemSize}
             inverted
           />
           <div style={{ flex: 1, height: 1, backgroundColor: hexToRgba(palette.accent, 0.42) }} />
@@ -1618,7 +1747,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           style={{
             fontFamily: font.displayFamily,
             fontStyle: 'italic',
-            fontSize: isSquare ? 11.8 : 13,
+            fontSize: lerp(isSquare ? 11.8 : 13, isSquare ? 10.6 : 11.4, expandT),
             fontWeight: 500,
             color: palette.accent,
             letterSpacing: '0.03em',
@@ -1631,6 +1760,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
       {/* Sculptural Portrait & Monumental Identity */}
       <div
         style={{
+          position: 'relative',
+          zIndex: 2,
           flex: 1,
           minHeight: 0,
           overflow: 'hidden',
@@ -1638,14 +1769,14 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
-          gap: isSquare ? 8 : 10,
+          gap: Math.round(lerp(isSquare ? 8 : 10, 5, expandT)),
           textAlign: 'center',
           width: '100%',
-          marginTop: isSquare ? 4 : 6,
-          marginBottom: isSquare ? 4 : 6,
+          marginTop: Math.round(lerp(isSquare ? 4 : 6, 3, expandT)),
+          marginBottom: Math.round(lerp(isSquare ? 4 : 6, 3, expandT)),
         }}
       >
-        <div style={{ position: 'relative', padding: 7, flexShrink: 0 }}>
+        <div style={{ position: 'relative', padding: Math.round(lerp(7, 5, expandT)), flexShrink: 0 }}>
           <div
             style={{
               position: 'absolute',
@@ -1668,13 +1799,14 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <h1
             style={{
               fontFamily: font.displayFamily,
-              fontSize: isSquare ? 40 : isStory ? 44 : 46,
+              fontSize: galaNameSize,
               fontWeight: 700,
               lineHeight: 1.0,
               color: '#FFFFFF',
               margin: 0,
               letterSpacing: '-0.01em',
               textWrap: 'balance',
+              textShadow: hasGalaBg ? '0 2px 14px rgba(0, 0, 0, 0.45)' : undefined,
             }}
           >
             {state.candidateName}
@@ -1682,11 +1814,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <div
             style={{
               display: 'inline-block',
-              marginTop: 7,
-              padding: '4px 14px',
+              marginTop: Math.round(lerp(7, 5, expandT)),
+              padding: `${Math.round(lerp(4, 3, expandT))}px 14px`,
               borderTop: `1px solid ${palette.accent}`,
               borderBottom: `1px solid ${palette.accent}`,
-              fontSize: isSquare ? 10.4 : 11.4,
+              fontSize: lerp(isSquare ? 10.4 : 11.4, isSquare ? 9.4 : 10.2, expandT),
               fontWeight: 700,
               letterSpacing: '0.13em',
               textTransform: 'uppercase',
@@ -1699,12 +1831,13 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             style={{
               fontFamily: font.displayFamily,
               fontStyle: 'italic',
-              fontSize: isSquare ? 15.5 : 17.5,
-              lineHeight: 1.22,
-              color: 'rgba(245, 241, 232, 0.92)',
-              margin: '6px auto 0',
+              fontSize: galaSloganSize,
+              lineHeight: 1.2,
+              color: 'rgba(245, 241, 232, 0.94)',
+              margin: `${Math.round(lerp(6, 4, expandT))}px auto 0`,
               maxWidth: 420,
               textWrap: 'balance',
+              textShadow: hasGalaBg ? '0 1px 10px rgba(0, 0, 0, 0.45)' : undefined,
             }}
           >
             « {state.slogan} »
@@ -1715,19 +1848,21 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           fontFamily={font.displayFamily}
           textColor="#F5F1E8"
           accentColor={palette.accent}
-          bgColor={hexToRgba('#FFFFFF', 0.05)}
-          fontSize={isSquare ? 10.8 : isStory ? 11.2 : 11.6}
-          paddingY={isSquare ? 5 : 7}
+          bgColor={hasGalaBg ? hexToRgba(palette.darkCanvas, 0.52) : hexToRgba('#FFFFFF', 0.05)}
+          fontSize={lerp(isSquare ? 10.8 : isStory ? 11.2 : 11.6, isSquare ? 9.8 : 10.2, expandT)}
+          paddingY={Math.round(lerp(isSquare ? 5 : 7, 4, expandT))}
         />
       </div>
 
       {/* Symmetrical Project Pillars */}
       <div
         style={{
+          position: 'relative',
+          zIndex: 2,
           width: '100%',
           display: 'grid',
           gridTemplateColumns: isStory ? '1fr' : `repeat(${Math.min(state.pillars.length, 3)}, 1fr)`,
-          gap: isStory ? 6 : 10,
+          gap: isStory ? Math.round(lerp(6, 4, expandT)) : Math.round(lerp(10, 7, expandT)),
           textAlign: isStory ? 'left' : 'center',
           flexShrink: 0,
         }}
@@ -1739,20 +1874,23 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               display: 'flex',
               flexDirection: isStory ? 'row' : 'column',
               alignItems: isStory ? 'baseline' : 'center',
-              gap: isStory ? 8 : 3,
-              padding: isSquare ? '7px 8px' : isStory ? '6px 10px' : '9px 10px',
-              backgroundColor: hexToRgba('#FFFFFF', 0.045),
-              border: `1px solid ${hexToRgba(palette.accent, 0.24)}`,
+              gap: isStory ? 8 : Math.round(lerp(3, 2, expandT)),
+              padding: `${galaPillarPadY}px ${isSquare ? 8 : 10}px`,
+              backgroundColor: hasGalaBg
+                ? hexToRgba(palette.darkCanvas, 0.62)
+                : hexToRgba('#FFFFFF', 0.045),
+              border: `1px solid ${hexToRgba(palette.accent, hasGalaBg ? 0.34 : 0.24)}`,
             }}
           >
             <span
               style={{
                 fontFamily: font.displayFamily,
-                fontSize: isStory ? 15 : 16,
+                fontSize: lerp(isStory ? 15 : 16, 13.5, expandT),
                 color: palette.accent,
                 fontWeight: 600,
                 fontVariantNumeric: 'tabular-nums',
                 flexShrink: 0,
+                lineHeight: 1.05,
               }}
             >
               {pillar.number}
@@ -1760,11 +1898,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             <div>
               <div
                 style={{
-                  fontSize: 11.5,
+                  fontSize: lerp(11.5, 10.5, expandT),
                   fontWeight: 600,
                   color: '#FFFFFF',
                   letterSpacing: '0.03em',
-                  lineHeight: 1.25,
+                  lineHeight: 1.22,
                 }}
               >
                 {pillar.title}
@@ -1772,10 +1910,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               {!isSquare && (
                 <div
                   style={{
-                    fontSize: 10.2,
-                    color: 'rgba(247, 244, 236, 0.7)',
-                    lineHeight: 1.4,
-                    marginTop: 3,
+                    fontSize: lerp(10.2, 9.2, expandT),
+                    color: 'rgba(247, 244, 236, 0.78)',
+                    lineHeight: 1.32,
+                    marginTop: 2,
                   }}
                 >
                   {pillar.summary}
@@ -1788,7 +1926,16 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
       {/* Diplomatic Field Proof Strip inside Gala */}
       {hasGalaSecondary && (
-        <div style={{ width: '100%', marginTop: isSquare ? 8 : 10, marginBottom: isSquare ? 8 : 10, flexShrink: 0 }}>
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 2,
+            width: '100%',
+            marginTop: Math.round(lerp(isSquare ? 8 : 10, 5, expandT)),
+            marginBottom: Math.round(lerp(isSquare ? 8 : 10, 5, expandT)),
+            flexShrink: 0,
+          }}
+        >
           <SecondaryPhotoStrip
             src={state.secondaryPhotoUrl}
             caption={state.secondaryPhotoCaption}
@@ -1797,10 +1944,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             accentColor={palette.accent}
             textColor="#F7F4EC"
             kickerColor={palette.accent}
-            borderColor={hexToRgba(palette.accent, 0.34)}
-            bgColor={hexToRgba('#FFFFFF', 0.05)}
+            borderColor={hexToRgba(palette.accent, hasGalaBg ? 0.42 : 0.34)}
+            bgColor={hasGalaBg ? hexToRgba(palette.darkCanvas, 0.68) : hexToRgba('#FFFFFF', 0.05)}
             thumbWidth={isSquare ? 114 : isStory ? 124 : 134}
-            thumbHeight={isSquare ? 48 : isStory ? 54 : 54}
+            thumbHeight={galaSecondaryThumbH}
           />
         </div>
       )}
@@ -1808,10 +1955,12 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
       {/* Elevated Ivory Footer Strip with QR Code */}
       <div
         style={{
+          position: 'relative',
+          zIndex: 2,
           width: '100%',
           backgroundColor: '#FAF8F3',
           color: palette.primary,
-          padding: isSquare ? '10px 14px' : '12px 16px',
+          padding: `${Math.round(lerp(isSquare ? 10 : 12, isSquare ? 7 : 8, expandT))}px ${isSquare ? 14 : 16}px`,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -1823,7 +1972,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <span
             style={{
               fontFamily: font.displayFamily,
-              fontSize: isSquare ? 16 : 18,
+              fontSize: lerp(isSquare ? 16 : 18, isSquare ? 14.5 : 16, expandT),
               fontWeight: 700,
               color: palette.primary,
               lineHeight: 1.15,
@@ -1866,7 +2015,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
         <QrBlock
           value={safeQrValue}
-          size={isSquare ? 62 : 72}
+          size={galaQrSize}
           fgColor={palette.primary}
           label={state.qrLabel}
           labelFontSize={7.5}

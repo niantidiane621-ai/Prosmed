@@ -84,6 +84,13 @@ export interface CampaignState {
   showSecondaryPhoto: boolean;
   secondaryPhotoCaption: string;
   secondaryPhotoOffsetY: number;
+  galaPhotoScale: number;
+  galaBgPhotoUrl: string;
+  showGalaBgPhoto: boolean;
+  galaBgOpacity: number;
+  galaBgBlur: number;
+  galaBgOffsetY: number;
+  galaBgGrayscale: boolean;
   voiceNoteTitle: string;
   voiceNoteSubtitle: string;
   logoUrl: string | null;

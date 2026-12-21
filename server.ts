@@ -3,16 +3,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const PDF_DIR = path.resolve(process.cwd(), 'data');
 const PDF_FILE_NAME = 'programme-prosmed.pdf';
 const PDF_PATH = path.resolve(PDF_DIR, PDF_FILE_NAME);
+const FALLBACK_PDF_PATHS = [
+  path.resolve(process.cwd(), 'dist', PDF_FILE_NAME),
+  path.resolve(process.cwd(), 'public', PDF_FILE_NAME),
+];
 const MAX_PDF_BYTES = 12 * 1024 * 1024;
 const PDF_PUBLIC_URL = '/programme-prosmed.pdf';
 
 function isSafePdfPath(targetPath: string): boolean {
   const normalizedDir = PDF_DIR.endsWith(path.sep) ? PDF_DIR : PDF_DIR + path.sep;
   return targetPath.startsWith(normalizedDir) && path.basename(targetPath) === PDF_FILE_NAME;
+}
+
+function resolveExistingPdfPath(): string | null {
+  if (isSafePdfPath(PDF_PATH) && fs.existsSync(PDF_PATH)) {
+    return PDF_PATH;
+  }
+  for (const fallback of FALLBACK_PDF_PATHS) {
+    if (fs.existsSync(fallback)) {
+      return fallback;
+    }
+  }
+  return null;
 }
 
 function isAllowedOrigin(req: express.Request): boolean {
@@ -39,7 +55,8 @@ async function startServer() {
   fs.mkdirSync(PDF_DIR, { recursive: true });
 
   app.get('/programme-prosmed.pdf', (_req, res) => {
-    if (!isSafePdfPath(PDF_PATH) || !fs.existsSync(PDF_PATH)) {
+    const resolvedPdf = resolveExistingPdfPath();
+    if (!resolvedPdf) {
       res.status(404).json({
         error: 'Aucun programme PDF n’est encore enregistré sur le serveur.',
       });
@@ -52,15 +69,16 @@ async function startServer() {
     );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-cache');
-    res.sendFile(PDF_PATH);
+    res.sendFile(resolvedPdf);
   });
 
   app.get('/api/programme-pdf/status', (_req, res) => {
-    if (!isSafePdfPath(PDF_PATH) || !fs.existsSync(PDF_PATH)) {
+    const resolvedPdf = resolveExistingPdfPath();
+    if (!resolvedPdf) {
       res.json({ exists: false, url: PDF_PUBLIC_URL, sizeBytes: 0, updatedAt: null });
       return;
     }
-    const stat = fs.statSync(PDF_PATH);
+    const stat = fs.statSync(resolvedPdf);
     res.json({
       exists: true,
       url: PDF_PUBLIC_URL,

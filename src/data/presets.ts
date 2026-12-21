@@ -10,6 +10,15 @@ export const DEFAULT_PORTRAIT_URL = '/assets/aistudio/IMG_5823_1364bac3.jpeg';
 export const DEFAULT_AUTHORITIES_PHOTO_URL = '/assets/aistudio/IMG_1384_4492de16.jpeg';
 export const FACULTY_COURTYARD_URL = '/assets/fmpos_facade.png';
 
+export const GALA_BG_PRESETS: { id: string; label: string; url: string }[] = [
+  { id: 'fmpos', label: 'Façade FMPOS', url: FACULTY_COURTYARD_URL },
+  { id: 'authorities', label: 'Autorités', url: DEFAULT_AUTHORITIES_PHOTO_URL },
+  { id: 'galien', label: 'Forum Galien', url: '/assets/aistudio/IMG_1098_bb0cb9f6.jpeg' },
+  { id: 'wic', label: 'Forum WIC', url: '/assets/aistudio/IMG_1558_7896aa4a.jpeg' },
+  { id: 'children', label: 'Solidarité', url: '/assets/aistudio/IMG_1405_c4810c59.jpeg' },
+  { id: 'horizon', label: 'Horizon', url: '/assets/aistudio/IMG_6196_3da5876b.jpeg' },
+];
+
 export const TOP_CAMPAIGN_MOTTO = 'La plus belle page de notre promo';
 
 export const PARTNERS_INTRO =
@@ -31,25 +40,90 @@ export function isPrivatePreviewHost(hostname: string): boolean {
   );
 }
 
+export function normalizeQrUrl(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function isUnreachableQrUrl(url: string): boolean {
-  const trimmed = (url || '').trim();
-  if (!trimmed) return true;
+  const normalized = normalizeQrUrl(url);
+  if (!normalized) return true;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(normalized);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
     const host = parsed.hostname.toLowerCase();
     if (host.includes('prosmed-programme.org')) return true;
-    return isPrivatePreviewHost(host);
+    if (isPrivatePreviewHost(host)) return true;
+    if (host.startsWith('ais-pre-')) {
+      const currentHost =
+        typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+      if (currentHost !== host) return true;
+    }
+    return false;
   } catch {
     return true;
   }
 }
 
+export function buildVercelProgrammeUrl(
+  rawInput: string,
+  target: 'programme' | 'pdf' = 'programme'
+): string {
+  const cleaned = (rawInput || '').trim();
+  if (!cleaned) return '';
+  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/#programme';
+  // Extract subdomain / host cleanly whether user typed "mon-site", "mon-site.vercel.app", or full URL
+  let host = cleaned
+    .replace(/^https?:\/\//i, '')
+    .split(/[/?#]/)[0]
+    .trim()
+    .toLowerCase();
+  if (!host) return '';
+  if (host.endsWith('.vercel.app')) {
+    return `https://${host}${suffix}`;
+  }
+  const slug = host.replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  if (!slug) return '';
+  return `https://${slug}.vercel.app${suffix}`;
+}
+
 export function getSafeProgrammeFallbackUrl(): string {
+  const configuredPublic =
+    typeof import.meta !== 'undefined'
+      ? (import.meta.env?.VITE_PUBLIC_SITE_URL as string | undefined)?.trim()
+      : undefined;
+  if (configuredPublic) {
+    const normalized = normalizeQrUrl(configuredPublic).replace(/\/+$/, '');
+    if (normalized) {
+      return normalized.includes('#') || normalized.endsWith('.pdf')
+        ? normalized
+        : `${normalized}/#programme`;
+    }
+  }
   if (typeof window !== 'undefined' && window.location.origin) {
     return `${window.location.origin}/#programme`;
   }
   return '/#programme';
+}
+
+export function resolveEffectiveQrUrl(raw: string | undefined): string {
+  const normalized = normalizeQrUrl(raw || '');
+  if (normalized) {
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return normalized;
+      }
+    } catch {
+      // fall through to safe fallback
+    }
+  }
+  return getSafeProgrammeFallbackUrl();
 }
 
 export function deriveSharedProgrammeUrl(): string {
@@ -355,10 +429,7 @@ export function resolveActiveFont(state: CampaignState): FontPairing {
 }
 
 export function getInitialCampaignState(): CampaignState {
-  const defaultQrUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}#programme`
-      : '/#programme';
+  const defaultQrUrl = getSafeProgrammeFallbackUrl();
 
   return {
     associationName: 'PROSMED',
@@ -386,6 +457,13 @@ export function getInitialCampaignState(): CampaignState {
     showSecondaryPhoto: true,
     secondaryPhotoCaption: 'Échanges & rencontres avec des autorités et partenaires',
     secondaryPhotoOffsetY: 34,
+    galaPhotoScale: 1.15,
+    galaBgPhotoUrl: FACULTY_COURTYARD_URL,
+    showGalaBgPhoto: false,
+    galaBgOpacity: 0.3,
+    galaBgBlur: 1.5,
+    galaBgOffsetY: 35,
+    galaBgGrayscale: false,
     voiceNoteTitle: 'Message vocal à la promotion',
     voiceNoteSubtitle: 'Tous unis pour un PROSMED réussi, quelques mots de Tidiane Niang',
     logoUrl: null,

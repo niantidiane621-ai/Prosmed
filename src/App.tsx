@@ -17,6 +17,7 @@ import {
   Copy,
   Check,
   ExternalLink,
+  AlertTriangle,
 } from 'lucide-react';
 import type { CampaignState, PosterFormat, PosterTemplate, StudioView } from './types/campaign';
 import {
@@ -24,7 +25,10 @@ import {
   getInitialCampaignState,
   isPrivatePreviewHost,
   isUnreachableQrUrl,
+  normalizeQrUrl,
+  resolveEffectiveQrUrl,
 } from './data/presets';
+import { downloadProgrammePdf } from './utils/programmePdf';
 import { PosterCanvas } from './components/PosterCanvas';
 import { EditorPanel } from './components/EditorPanel';
 import { TemplatesGallery } from './components/TemplatesGallery';
@@ -46,7 +50,7 @@ const PREV_STORAGE_KEY = 'prosmed_campaign_poster_v15';
 function loadInitialState(): CampaignState {
   const defaults = getInitialCampaignState();
   const healQrUrl = (candidate: string | undefined): string => {
-    const val = (candidate || '').trim();
+    const val = normalizeQrUrl(candidate || '');
     if (!val) return defaults.qrUrl;
     if (typeof window !== 'undefined') {
       const host = window.location.hostname;
@@ -130,6 +134,8 @@ export default function App() {
   const [sceneVoices, setSceneVoices] = useState<SceneVoiceMap>({});
   const [pngShareModal, setPngShareModal] = useState(false);
   const [copiedShareType, setCopiedShareType] = useState<'link' | 'msg' | null>(null);
+  const [focusQrSignal, setFocusQrSignal] = useState<number>(0);
+  const [isPublicLanding, setIsPublicLanding] = useState<boolean>(() => isProgrammeLocation());
 
   const stageRef = useRef<HTMLDivElement>(null);
   const posterRef = useRef<HTMLDivElement>(null);
@@ -431,7 +437,7 @@ export default function App() {
         posterRef.current,
         dims.width,
         dims.height,
-        state.qrUrl,
+        resolveEffectiveQrUrl(state.qrUrl),
         3
       );
       const slug = (state.candidateName || 'prosmed')
@@ -480,77 +486,104 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
+            setIsPublicLanding(false);
             window.history.replaceState(null, '', window.location.pathname);
             setView('editor');
           }}
           className="font-serif text-xl font-bold tracking-tight text-[#112545] whitespace-nowrap shrink-0 cursor-pointer"
         >
-          Atelier PROSMED
+          {isPublicLanding && view === 'programme' ? `${state.associationName} · Programme` : 'Atelier PROSMED'}
         </button>
 
         {/* Zone 2: Clean single-line text nav links */}
-        <nav
-          className="hidden md:flex items-center gap-7 text-sm font-medium"
-          aria-label="Navigation principale"
-        >
+        {!(isPublicLanding && view === 'programme') && (
+          <nav
+            className="hidden md:flex items-center gap-7 text-sm font-medium"
+            aria-label="Navigation principale"
+          >
+            {navItems.map((item) => {
+              const active = view === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.id === 'programme') {
+                      window.history.replaceState(null, '', '#programme');
+                    } else if (window.location.hash) {
+                      window.history.replaceState(null, '', window.location.pathname);
+                    }
+                    setView(item.id);
+                  }}
+                  className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                    active
+                      ? 'border-[#112545] text-[#112545]'
+                      : 'border-transparent text-[#5C5850] hover:text-[#112545]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+
+        {/* Zone 3: Single context-aware primary action */}
+        {view === 'programme' ? (
+          <button
+            type="button"
+            onClick={async () => {
+              setExporting(true);
+              try {
+                await downloadProgrammePdf(state);
+                notify('Programme PDF téléchargé.');
+              } catch {
+                notify('Export PDF interrompu. Utilisez le bouton Imprimer.');
+              } finally {
+                setExporting(false);
+              }
+            }}
+            disabled={exporting}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5 shrink-0" />
+            <span>{exporting ? 'Création…' : 'Télécharger le PDF'}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleDownloadPng}
+            disabled={exporting}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>{exporting ? 'Export…' : 'Télécharger PNG'}</span>
+          </button>
+        )}
+      </header>
+
+      {/* Mobile View Switcher (keeps mobile clean & accessible) */}
+      {!(isPublicLanding && view === 'programme') && (
+        <div className="no-print md:hidden flex items-center justify-around border-b border-[#E4E0D8] bg-[#FAF9F6] px-2">
           {navItems.map((item) => {
             const active = view === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  if (item.id === 'programme') {
-                    window.history.replaceState(null, '', '#programme');
-                  } else if (window.location.hash) {
-                    window.history.replaceState(null, '', window.location.pathname);
-                  }
-                  setView(item.id);
-                }}
-                className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors cursor-pointer ${
+                onClick={() => setView(item.id)}
+                className={`py-2.5 px-3 text-xs font-semibold border-b-2 whitespace-nowrap cursor-pointer ${
                   active
                     ? 'border-[#112545] text-[#112545]'
-                    : 'border-transparent text-[#5C5850] hover:text-[#112545]'
+                    : 'border-transparent text-[#6B665D]'
                 }`}
               >
                 {item.label}
               </button>
             );
           })}
-        </nav>
-
-        {/* Zone 3: Single primary action */}
-        <button
-          type="button"
-          onClick={handleDownloadPng}
-          disabled={exporting}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>{exporting ? 'Export…' : 'Télécharger PNG'}</span>
-        </button>
-      </header>
-
-      {/* Mobile View Switcher (keeps mobile clean & accessible) */}
-      <div className="no-print md:hidden flex items-center justify-around border-b border-[#E4E0D8] bg-[#FAF9F6] px-2">
-        {navItems.map((item) => {
-          const active = view === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setView(item.id)}
-              className={`py-2.5 px-3 text-xs font-semibold border-b-2 whitespace-nowrap cursor-pointer ${
-                active
-                  ? 'border-[#112545] text-[#112545]'
-                  : 'border-transparent text-[#6B665D]'
-              }`}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       {view === 'models' && (
@@ -586,6 +619,7 @@ export default function App() {
             onRemoveSceneVoice={handleRemoveSceneVoice}
             onNotify={notify}
             onBackToEditor={() => {
+              setIsPublicLanding(false);
               window.history.replaceState(null, '', window.location.pathname);
               setView('editor');
             }}
@@ -658,6 +692,7 @@ export default function App() {
               voiceNoteFileName={voiceNoteFileName}
               onSaveVoiceNote={handleSaveVoiceNote}
               onRemoveVoiceNote={handleRemoveVoiceNote}
+              focusQrSignal={focusQrSignal}
             />
           </div>
 
@@ -770,35 +805,55 @@ export default function App() {
             </div>
 
             {/* Quiet Bottom Zoom & Spec Strip */}
-            <div className="no-print w-full max-w-4xl flex items-center justify-between gap-4 text-xs text-[#6B665D]">
-              <span className="truncate">
-                {dims.label} · {dims.ratioLabel}
-              </span>
+            <div className="no-print w-full max-w-4xl space-y-2">
+              {isUnreachableQrUrl(state.qrUrl) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300/90 text-[11px] text-amber-950">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+                    <span>
+                      <strong>QR code en aperçu privé :</strong> indiquez votre adresse <strong>.vercel.app</strong> (une fois déployé sur Vercel) pour un scan sans erreur sur téléphone.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFocusQrSignal((n) => n + 1)}
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-[#112545] text-white rounded-md hover:bg-[#1A3561] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Lien .vercel.app
+                  </button>
+                </div>
+              )}
 
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setZoomOffset((z) => Math.max(-0.4, Number((z - 0.1).toFixed(2))))}
-                  className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
-                  aria-label="Réduire le zoom"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoomOffset(0)}
-                  className="px-2 py-1 min-w-[46px] text-center font-medium tabular-nums text-[#1C1A17] cursor-pointer"
-                >
-                  {Math.round(effectiveScale * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoomOffset((z) => Math.min(0.45, Number((z + 0.1).toFixed(2))))}
-                  className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
-                  aria-label="Augmenter le zoom"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
+              <div className="flex items-center justify-between gap-4 text-xs text-[#6B665D]">
+                <span className="truncate">
+                  {dims.label} · {dims.ratioLabel}
+                </span>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setZoomOffset((z) => Math.max(-0.4, Number((z - 0.1).toFixed(2))))}
+                    className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
+                    aria-label="Réduire le zoom"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomOffset(0)}
+                    className="px-2 py-1 min-w-[46px] text-center font-medium tabular-nums text-[#1C1A17] cursor-pointer"
+                  >
+                    {Math.round(effectiveScale * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomOffset((z) => Math.min(0.45, Number((z + 0.1).toFixed(2))))}
+                    className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
+                    aria-label="Augmenter le zoom"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             </div>
           </section>
