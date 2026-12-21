@@ -1,0 +1,6 @@
+{
+  "name": "Atelier PROSMED",
+  "description": "Studio interactif pour créer, personnaliser et exporter une affiche électorale moderne pour le poste de Président des Relations Extérieures de PROSMED, avec QR code vers le programme détaillé.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

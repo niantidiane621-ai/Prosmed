@@ -1,0 +1,458 @@
+import type {
+  CampaignState,
+  FontPairing,
+  JourneySlide,
+  PaletteConfig,
+  PosterFormat,
+} from '../types/campaign';
+
+export const DEFAULT_PORTRAIT_URL = '/assets/aistudio/IMG_5823_1364bac3.jpeg';
+export const DEFAULT_AUTHORITIES_PHOTO_URL = '/assets/aistudio/IMG_1384_4492de16.jpeg';
+export const FACULTY_COURTYARD_URL = '/assets/fmpos_facade.png';
+
+export const TOP_CAMPAIGN_MOTTO = 'La plus belle page de notre promo';
+
+export const PARTNERS_INTRO =
+  'Les pistes sont déjà là et les premiers contacts sont prêts à être activés dès le premier jour.';
+
+export const OBJECTIVES_CLOSING_SLOGAN =
+  'Seul, on ne peut rien. Ensemble, nous pouvons tout accomplir.';
+
+export const EXTERNAL_RELATIONS_VITRINE_QUOTE =
+  'Les relations extérieures sont la vitrine de la PROSMED, notre image vers l’extérieur. Nous avons donc la lourde responsabilité de bien la choisir.';
+
+export function isPrivatePreviewHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    lower.startsWith('ais-dev-') ||
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '0.0.0.0'
+  );
+}
+
+export function isUnreachableQrUrl(url: string): boolean {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('prosmed-programme.org')) return true;
+    return isPrivatePreviewHost(host);
+  } catch {
+    return true;
+  }
+}
+
+export function getSafeProgrammeFallbackUrl(): string {
+  if (typeof window !== 'undefined' && window.location.origin) {
+    return `${window.location.origin}/#programme`;
+  }
+  return '/#programme';
+}
+
+export function deriveSharedProgrammeUrl(): string {
+  if (typeof window === 'undefined' || !window.location.origin) {
+    return '/#programme';
+  }
+  try {
+    const url = new URL(window.location.origin);
+    if (url.hostname.startsWith('ais-dev-')) {
+      url.hostname = url.hostname.replace(/^ais-dev-/, 'ais-pre-');
+      return `${url.origin}/#programme`;
+    }
+    return `${url.origin}/#programme`;
+  } catch {
+    return `${window.location.origin}/#programme`;
+  }
+}
+
+export const FORMAT_DIMENSIONS: Record<
+  PosterFormat,
+  { width: number; height: number; label: string; ratioLabel: string; printHint: string }
+> = {
+  portrait: {
+    width: 600,
+    height: 848,
+    label: 'Affiche A4 / A3',
+    ratioLabel: '210 × 297 mm',
+    printHint: 'Idéal pour l’affichage amphithéâtre et hall de faculté',
+  },
+  square: {
+    width: 700,
+    height: 700,
+    label: 'Carré 1:1',
+    ratioLabel: '1080 × 1080 px',
+    printHint: 'Optimisé pour les publications Instagram et LinkedIn',
+  },
+  story: {
+    width: 520,
+    height: 924,
+    label: 'Story 9:16',
+    ratioLabel: '1080 × 1920 px',
+    printHint: 'Format plein écran pour WhatsApp et Instagram Stories',
+  },
+};
+
+export const COLOR_PALETTES: PaletteConfig[] = [
+  {
+    id: 'royal-gold',
+    name: 'Bleu Royal & Or',
+    subtitle: 'Institutionnel · Élégance & prestige',
+    primary: '#112545',
+    accent: '#B58B3E',
+    surface: '#FAF8F3',
+    surfaceAlt: '#EFECE3',
+    ink: '#131924',
+    muted: '#555E6C',
+    darkCanvas: '#0D1C34',
+    darkInk: '#F7F4EC',
+  },
+  {
+    id: 'beige-espresso',
+    name: 'Beige Sable & Espresso',
+    subtitle: 'Naturel · Lin beige & brun profond',
+    primary: '#5C4634',
+    accent: '#9E7E57',
+    surface: '#EFE7DA',
+    surfaceAlt: '#E4D8C5',
+    ink: '#2A211A',
+    muted: '#6A5949',
+    darkCanvas: '#3E2F23',
+    darkInk: '#F5EFE5',
+  },
+  {
+    id: 'sable-taupe',
+    name: 'Lin Clair & Taupe Profond',
+    subtitle: 'Éditorial · Douceur & rigueur calme',
+    primary: '#3C352E',
+    accent: '#A88B67',
+    surface: '#F2ECE2',
+    surfaceAlt: '#E6DDD0',
+    ink: '#221E1A',
+    muted: '#635A50',
+    darkCanvas: '#2A241F',
+    darkInk: '#F4EFE7',
+  },
+  {
+    id: 'charbon-bronze',
+    name: 'Encre Charbon & Bronze',
+    subtitle: 'Galerie · Sobriété & contraste pur',
+    primary: '#22211E',
+    accent: '#A47E52',
+    surface: '#F4F0E9',
+    surfaceAlt: '#E7E1D6',
+    ink: '#1B1A17',
+    muted: '#5E5B54',
+    darkCanvas: '#161513',
+    darkInk: '#F4F0E9',
+  },
+  {
+    id: 'indigo-cuivre',
+    name: 'Ardoise d’Encre & Cuivre',
+    subtitle: 'Édition · Plume sobre & cuir chaud',
+    primary: '#23303D',
+    accent: '#A16B4A',
+    surface: '#F5F2EC',
+    surfaceAlt: '#E9E4DC',
+    ink: '#181E24',
+    muted: '#535B63',
+    darkCanvas: '#16202A',
+    darkInk: '#F5F2EC',
+  },
+];
+
+export const FONT_PAIRINGS: FontPairing[] = [
+  {
+    id: 'playfair-jakarta',
+    name: 'Playfair & Jakarta',
+    displayLabel: 'Playfair Display',
+    bodyLabel: 'Plus Jakarta Sans',
+    displayFamily: '"Playfair Display", Georgia, serif',
+    bodyFamily: '"Plus Jakarta Sans", system-ui, sans-serif',
+  },
+  {
+    id: 'fraunces-dm',
+    name: 'Fraunces & DM Sans',
+    displayLabel: 'Fraunces',
+    bodyLabel: 'DM Sans',
+    displayFamily: '"Fraunces", Georgia, serif',
+    bodyFamily: '"DM Sans", system-ui, sans-serif',
+  },
+  {
+    id: 'cormorant-manrope',
+    name: 'Cormorant & Manrope',
+    displayLabel: 'Cormorant Garamond',
+    bodyLabel: 'Manrope',
+    displayFamily: '"Cormorant Garamond", Georgia, serif',
+    bodyFamily: '"Manrope", system-ui, sans-serif',
+  },
+];
+
+export const SLOGAN_PRESETS: string[] = [
+  'Tous unis pour un PROSMED réussi.',
+  'La plus belle page de notre promo.',
+  'Servir cette belle promo, mon seul programme.',
+  'Un pont sincère entre vous et vos idées.',
+];
+
+export const POETIC_COUPLET_LINE_1 = 'Un cœur bat pour la 106, deux mains sont tendues,';
+export const POETIC_COUPLET_LINE_2 = 'Entre mes mains mon âme : servir cette belle promo, mon seul programme.';
+
+export const GRATITUDE_KICKER = 'UNE DETTE ENVERS LA 106';
+export const GRATITUDE_TITLE = 'L’heure de vous redonner';
+export const GRATITUDE_LINES: string[] = [
+  'Vous avez fait de moi votre représentant,',
+  'Et j’ai appris à négocier, à nouer des partenariats.',
+  'C’est maintenant le moment de vous redonner',
+  'Ce que vous m’avez permis de faire et d’oser.',
+  'J’ai une dette envers vous,',
+  'La plus belle des promotions que cette faculté n’enfantera.',
+];
+
+export const JOURNEY_SLIDES: JourneySlide[] = [
+  {
+    id: 'j-authorities',
+    src: DEFAULT_AUTHORITIES_PHOTO_URL,
+    chapter: 'Diplomatie',
+    title: 'Auprès des autorités',
+    story: 'Des échanges sincères avec les décideurs pour porter la voix de toute la promotion.',
+    lesson: 'Leçon : écouter avec respect ouvre des portes durables.',
+    offsetX: 50,
+    offsetY: 34,
+    zoom: 1.06,
+    isSecondarySlot: true,
+  },
+  {
+    id: 'j-galien-elder',
+    src: '/assets/aistudio/IMG_1387_898026f2.jpeg',
+    chapter: 'Sagesse',
+    title: 'Prix Galien Afrique',
+    story: 'Aux côtés de nos aînés et figures engagées, chaque sourire porte un conseil précieux.',
+    lesson: 'Piste : le parrainage et l’appui des aînés pour la 106.',
+    offsetX: 46,
+    offsetY: 30,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-galien-panel',
+    src: '/assets/aistudio/IMG_1098_bb0cb9f6.jpeg',
+    chapter: 'Représentation',
+    title: 'Forum Galien · 8e édition',
+    story: 'Assis à la table des échanges sur la souveraineté sanitaire, pour apprendre à négocier.',
+    lesson: 'Leçon : oser prendre sa place et défendre des idées claires.',
+    offsetX: 50,
+    offsetY: 28,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-wic',
+    src: '/assets/aistudio/IMG_1558_7896aa4a.jpeg',
+    chapter: 'Partenariats',
+    title: 'Forum WIC · Écosystème',
+    story: 'Au cœur des grands acteurs économiques réunis, là où naissent les alliances solides.',
+    lesson: 'Piste : approcher banques, mécènes et institutions pour la promo.',
+    offsetX: 50,
+    offsetY: 28,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-ksenegal-ai',
+    src: '/assets/aistudio/IMG_6172_ff0fcd5c.jpeg',
+    chapter: 'Innovation',
+    title: 'K Senegal AI Summit',
+    story: 'Explorer la santé de demain, l’intelligence artificielle et les idées qui font grandir l’Afrique.',
+    lesson: 'Piste : des rencontres tech et santé pour nos projets étudiants.',
+    offsetX: 52,
+    offsetY: 26,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-ksenegal-fest',
+    src: '/assets/aistudio/IMG_1643_c7155b50.jpeg',
+    chapter: 'Coopération',
+    title: 'K Senegal Startup Festival',
+    story: 'Tisser des liens internationaux et transformer chaque brochure en opportunité réelle.',
+    lesson: 'Leçon : chaque rencontre peut devenir un pont vers demain.',
+    offsetX: 50,
+    offsetY: 26,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-akatalks',
+    src: '/assets/aistudio/IMG_6368_237f9f30.jpeg',
+    chapter: 'Jeunesse',
+    title: 'Aka Talks · Partage',
+    story: 'Des scènes où la parole circule librement et où les talents se reconnaissent.',
+    lesson: 'Piste : faire briller les initiatives et les voix de la 106.',
+    offsetX: 50,
+    offsetY: 28,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-children',
+    src: '/assets/aistudio/IMG_1405_c4810c59.jpeg',
+    chapter: 'Humanité',
+    title: 'Un cœur au service des autres',
+    story: 'Parmi ces sourires d’enfants, un cœur formé par deux mains rappelle pourquoi nous soignons.',
+    lesson: 'Leçon : garder l’humain et la solidarité au centre de tout.',
+    offsetX: 54,
+    offsetY: 28,
+    zoom: 1.06,
+  },
+  {
+    id: 'j-atrium',
+    src: '/assets/aistudio/IMG_1297_b8466c82.jpeg',
+    chapter: 'Recul',
+    title: 'Une étape, une leçon',
+    story: 'Entre deux rencontres, prendre le temps d’observer, de mûrir et de voir plus loin.',
+    lesson: 'Leçon : la patience et la vision bâtissent les grands mandats.',
+    offsetX: 50,
+    offsetY: 72,
+    zoom: 1.24,
+  },
+  {
+    id: 'j-portfolio',
+    src: '/assets/aistudio/264A0192_dde74526.jpeg',
+    chapter: 'Action',
+    title: 'Dossiers en main',
+    story: 'Sur le terrain, chaque dossier préparé avec rigueur traduit un engagement sincère.',
+    lesson: 'Piste : transformer vos idées en accords concrets et clairs.',
+    offsetX: 50,
+    offsetY: 28,
+    zoom: 1.08,
+  },
+  {
+    id: 'j-horizon',
+    src: '/assets/aistudio/IMG_6196_3da5876b.jpeg',
+    chapter: 'Horizon',
+    title: 'Regarder vers demain',
+    story: 'Une aventure qui continue avec vous, guidée par la gratitude et le sens du devoir.',
+    lesson: 'Leçon : tout ce que j’ai appris vous appartient désormais.',
+    offsetX: 80,
+    offsetY: 26,
+    zoom: 1.52,
+  },
+];
+
+export function resolveActivePalette(state: CampaignState): PaletteConfig {
+  const base = COLOR_PALETTES.find((p) => p.id === state.paletteId) ?? COLOR_PALETTES[0];
+  if (!state.useCustomColors) {
+    return base;
+  }
+  return {
+    ...base,
+    primary: state.customPrimary,
+    accent: state.customAccent,
+    surface: state.customSurface,
+    darkCanvas: state.customPrimary,
+  };
+}
+
+export function resolveActiveFont(state: CampaignState): FontPairing {
+  return FONT_PAIRINGS.find((f) => f.id === state.fontPairingId) ?? FONT_PAIRINGS[0];
+}
+
+export function getInitialCampaignState(): CampaignState {
+  const defaultQrUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}#programme`
+      : '/#programme';
+
+  return {
+    associationName: 'PROSMED',
+    promoLabel: 'Promotion 2027 · 106',
+    roleTitle: 'Président des Relations Extérieures',
+    candidateName: 'Tidiane Niang',
+    candidateSubtitle: 'PROSMED 2027 · Promotion sortante de médecine',
+    slogan: 'Tous unis pour un PROSMED réussi.',
+    tagline:
+      'Écoute, rigueur et ouverture auprès des partenaires, des aînés et des institutions pour écrire ensemble la suite de notre parcours.',
+    voteCallout: 'Votez le pont qui nous unit',
+    electionDate: 'Élections · 06 Janvier',
+    contactHandle: '@prosmed.relex',
+    contactEmail: 'relations.exterieures@prosmed.org',
+    qrUrl: defaultQrUrl,
+    qrLabel: '',
+    qrCaption: 'Scannez pour ouvrir le programme détaillé',
+    photoUrl: DEFAULT_PORTRAIT_URL,
+    photoScale: 1.62,
+    photoOffsetX: 54,
+    photoOffsetY: 31,
+    photoShape: 'arch',
+    photoGrayscale: false,
+    secondaryPhotoUrl: DEFAULT_AUTHORITIES_PHOTO_URL,
+    showSecondaryPhoto: true,
+    secondaryPhotoCaption: 'Échanges & rencontres avec des autorités et partenaires',
+    secondaryPhotoOffsetY: 34,
+    voiceNoteTitle: 'Message vocal à la promotion',
+    voiceNoteSubtitle: 'Tous unis pour un PROSMED réussi, quelques mots de Tidiane Niang',
+    logoUrl: null,
+    template: 'editorial',
+    format: 'portrait',
+    paletteId: 'royal-gold',
+    customPrimary: '#112545',
+    customAccent: '#B58B3E',
+    customSurface: '#FAF8F3',
+    useCustomColors: false,
+    fontPairingId: 'playfair-jakarta',
+    pillars: [
+      {
+        id: 'p1',
+        number: '01',
+        title: 'Gala & sortie accessibles',
+        summary: 'Alléger le coût des tenues, de la cérémonie et du dîner grâce à des sponsors fiables.',
+        details:
+          'Monter un dossier de sponsoring sérieux auprès des entreprises, banques et mécènes afin de réduire concrètement la cotisation de chaque étudiant, avec un suivi financier clair et partagé.',
+      },
+      {
+        id: 'p2',
+        number: '02',
+        title: 'Réseau d’aînés & insertion',
+        summary: 'Connecter nos étudiants aux médecins seniors, cliniques et structures d’accueil.',
+        details:
+          'Structurer des rencontres de mentorat, des parrainages et des échanges directs avec les acteurs de santé pour ouvrir des pistes concrètes de stages, remplacements et collaborations après la faculté.',
+      },
+      {
+        id: 'p3',
+        number: '03',
+        title: 'Actions sociales & visibilité',
+        summary: 'Amplifier nos journées médicales et œuvres solidaires avec institutions et médias.',
+        details:
+          'Fédérer ONG, partenaires publics et presse universitaire pour donner une vraie portée à nos campagnes de sensibilisation, dons solidaires et temps forts culturels.',
+      },
+    ],
+    visionStatement:
+      'Un cœur bat pour la 106, deux mains sont tendues,\nEntre mes mains mon âme : servir cette belle promo, mon seul programme.\n\nVous avez fait de moi votre représentant, et à vos côtés j’ai appris à négocier et à nouer des partenariats.\nC’est maintenant le moment de vous redonner ce que vous m’avez permis de faire.\nJ’ai une dette envers vous, la plus belle des promotions que cette faculté n’enfantera.\n\nLes relations extérieures ne sont pas la voix d’un seul, mais le souffle d’une promotion entière.\nJe ne serai que le pont entre vous et vos idées, le lien sincère qui écoute vos souhaits et les porte vers la lumière.\nTous unis pour un PROSMED réussi.',
+    partnerTargets: [
+      'Laboratoires pharmaceutiques : GHPL, West Afric Pharma (WAP), Sanofi, Novartis, Pfizer, Carrefour Médical, Exphar',
+      'Chefs de service et professeurs qui nous ont marqués',
+      'Banques et partenaires étudiants',
+      'Auto-écoles partenaires : un permis à bas prix pour tous avant la fin de l’année',
+      'Cliniques et réseaux de soins',
+      'Nos aînés médecins : transférer les connaissances de toute la promo vers l’illumination de la 106',
+      'Autorités, institutions académiques et médias campus',
+    ],
+    roadmap: [
+      {
+        id: 'r1',
+        period: 'Objectif 01',
+        title: 'Concrétiser des partenariats utiles',
+        action: 'Transformer les pistes déjà engagées auprès des laboratoires, banques et cliniques en accords écrits pour alléger la cotisation et soutenir le gala.',
+      },
+      {
+        id: 'r2',
+        period: 'Objectif 02',
+        title: 'Permis à bas prix avant la fin d’année',
+        action: 'Signer des conventions avec des auto-écoles partenaires pour que chaque étudiant de la 106 puisse bénéficier d’un permis à tarif réduit.',
+      },
+      {
+        id: 'r3',
+        period: 'Objectif 03',
+        title: 'Transmission & illumination de la 106',
+        action: 'Réunir nos aînés médecins, chefs de service et professeurs autour de moments d’échange pour transférer leurs connaissances à toute la promotion.',
+      },
+    ],
+  };
+}
