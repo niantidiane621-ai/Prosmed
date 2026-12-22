@@ -23,10 +23,18 @@ export function triggerHeartbeatSound(
   const intensity = Math.max(0.45, Math.min(1.35, options.intensity ?? 1.0));
   const now = ctx.currentTime + 0.006;
 
-  // Soft warm bus saturation for organic stethoscope chest-cavity feel
+  // Warm dynamics limiter on heartbeat bus so every LUB-DUB is loud, clear, and distortion-free
+  const comp = ctx.createDynamicsCompressor();
+  comp.threshold.setValueAtTime(-10, now);
+  comp.knee.setValueAtTime(14, now);
+  comp.ratio.setValueAtTime(3.2, now);
+  comp.attack.setValueAtTime(0.004, now);
+  comp.release.setValueAtTime(0.14, now);
+
   const bus = ctx.createGain();
-  bus.gain.setValueAtTime(1.0, now);
-  bus.connect(destination);
+  bus.gain.setValueAtTime(1.22, now);
+  bus.connect(comp);
+  comp.connect(destination);
 
   const scheduleChestBeat = (
     startTime: number,
@@ -48,10 +56,10 @@ export function triggerHeartbeatSound(
     subOsc.frequency.exponentialRampToValueAtTime(lowEndHz, startTime + durationSec * 0.68);
 
     subLp.type = 'lowpass';
-    subLp.frequency.setValueAtTime(140, startTime);
+    subLp.frequency.setValueAtTime(155, startTime);
 
     subGain.gain.setValueAtTime(0.0001, startTime);
-    subGain.gain.linearRampToValueAtTime(gainLevel * 0.95, startTime + 0.018);
+    subGain.gain.linearRampToValueAtTime(gainLevel * 1.15, startTime + 0.016);
     subGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
 
     subOsc.connect(subLp);
@@ -70,12 +78,12 @@ export function triggerHeartbeatSound(
     midOsc.frequency.exponentialRampToValueAtTime(midEndHz, startTime + durationSec * 0.58);
 
     midLp.type = 'lowpass';
-    midLp.frequency.setValueAtTime(220, startTime);
-    midLp.Q.setValueAtTime(1.2, startTime);
+    midLp.frequency.setValueAtTime(260, startTime);
+    midLp.Q.setValueAtTime(1.25, startTime);
 
     midGain.gain.setValueAtTime(0.0001, startTime);
-    midGain.gain.linearRampToValueAtTime(gainLevel * 0.55, startTime + 0.014);
-    midGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.82);
+    midGain.gain.linearRampToValueAtTime(gainLevel * 0.78, startTime + 0.013);
+    midGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.84);
 
     midOsc.connect(midLp);
     midLp.connect(midGain);
@@ -84,7 +92,7 @@ export function triggerHeartbeatSound(
     midOsc.stop(startTime + durationSec + 0.025);
 
     // Layer 3: Organic muffled valvular-closure acoustic pulse (band-passed chest noise)
-    const noiseLen = Math.max(256, Math.floor(ctx.sampleRate * 0.088));
+    const noiseLen = Math.max(256, Math.floor(ctx.sampleRate * 0.09));
     const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
     const data = noiseBuf.getChannelData(0);
     let lpState = 0;
@@ -105,21 +113,21 @@ export function triggerHeartbeatSound(
 
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.0001, startTime);
-    noiseGain.gain.linearRampToValueAtTime(gainLevel * 0.52, startTime + 0.016);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.088);
+    noiseGain.gain.linearRampToValueAtTime(gainLevel * 0.68, startTime + 0.015);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.09);
 
     noiseSrc.connect(band);
     band.connect(noiseGain);
     noiseGain.connect(bus);
     noiseSrc.start(startTime);
-    noiseSrc.stop(startTime + 0.1);
+    noiseSrc.stop(startTime + 0.11);
   };
 
-  // S1 ("LUB") — rich, deep, full-bodied primary contraction beat
-  scheduleChestBeat(now, 74, 36, 122, 66, 0.21, 1.05 * intensity, 108);
+  // S1 ("LUB") — rich, deep, unmistakable primary contraction beat
+  scheduleChestBeat(now, 78, 38, 132, 70, 0.22, 1.25 * intensity, 118);
 
   // S2 ("DUB") — crisper, tighter secondary valve closure 255ms later
-  scheduleChestBeat(now + 0.255, 96, 52, 152, 86, 0.145, 0.76 * intensity, 148);
+  scheduleChestBeat(now + 0.255, 102, 54, 162, 92, 0.155, 0.92 * intensity, 160);
 }
 
 /**

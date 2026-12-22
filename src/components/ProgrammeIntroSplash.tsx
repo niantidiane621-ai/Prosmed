@@ -24,12 +24,12 @@ interface ProgrammeIntroSplashProps {
 
 type SplashPhase = 'heartbeat' | 'verse' | '106' | 'exiting';
 
-const BEAT_PERIOD_MS = 960; // ~62.5 BPM — solemn, noble, deeply felt cardiac rhythm
-const TOTAL_HEARTBEATS = 4;
-const HEARTBEAT_PHASE_END_MS = BEAT_PERIOD_MS * TOTAL_HEARTBEATS + 420; // ~4260ms
-const VERSE_TO_106_MS = 7150;
-const EXIT_START_MS = 9650;
-const COMPLETE_MS = 10750;
+const BEAT_PERIOD_MS = 940; // ~64 BPM — solemn, noble, deeply felt cardiac rhythm
+const TOTAL_HEARTBEATS = 6;
+const HEARTBEAT_PHASE_END_MS = BEAT_PERIOD_MS * TOTAL_HEARTBEATS + 380; // ~6020ms
+const VERSE_TO_106_MS = 8950;
+const EXIT_START_MS = 11450;
+const COMPLETE_MS = 12550;
 
 export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
   logoUrl,
@@ -135,7 +135,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         // Fire audio LUB-DUB & outward halo shockwave at the exact QRS R-peak (cyclePhase >= 0.22)
         if (cyclePhase >= 0.22 && beatIndex > lastFiredBeatRef.current) {
           lastFiredBeatRef.current = beatIndex;
-          const beatIntensity = 0.88 + beatIndex * 0.1;
+          const beatIntensity = 0.94 + beatIndex * 0.06;
           onHeartbeatRef.current(beatIntensity);
           setShockwaveKey((k) => k + 1);
         }
@@ -185,48 +185,34 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           if (ecgOpacity > 0.005) {
             ctx.globalAlpha = ecgOpacity;
             const baselineY = cssH * 0.62;
-            const amplitude = cssH * 0.48;
+            const amplitude = cssH * 0.45;
 
-            // Delicate faded golden medical ECG millimeter grid
-            const gridGrad = ctx.createLinearGradient(0, 0, cssW, 0);
-            gridGrad.addColorStop(0, 'rgba(212, 175, 95, 0)');
-            gridGrad.addColorStop(0.12, 'rgba(212, 175, 95, 0.1)');
-            gridGrad.addColorStop(0.5, 'rgba(212, 175, 95, 0.16)');
-            gridGrad.addColorStop(0.88, 'rgba(212, 175, 95, 0.1)');
-            gridGrad.addColorStop(1, 'rgba(212, 175, 95, 0)');
-
-            ctx.strokeStyle = gridGrad;
-            ctx.lineWidth = 0.7;
-            const step = 18;
-            ctx.beginPath();
-            for (let gx = step; gx < cssW; gx += step) {
-              ctx.moveTo(gx, 8);
-              ctx.lineTo(gx, cssH - 8);
-            }
-            for (let gy = 14; gy < cssH - 8; gy += step) {
-              ctx.moveTo(0, gy);
-              ctx.lineTo(cssW, gy);
-            }
-            ctx.stroke();
-
-            // Subtle baseline horizon
-            ctx.strokeStyle = 'rgba(230, 196, 114, 0.24)';
-            ctx.lineWidth = 1;
+            // Ultra-refined subtle baseline horizon fading cleanly at both ends
+            const baseGrad = ctx.createLinearGradient(0, 0, cssW, 0);
+            baseGrad.addColorStop(0, 'rgba(230, 196, 114, 0)');
+            baseGrad.addColorStop(0.15, 'rgba(230, 196, 114, 0.16)');
+            baseGrad.addColorStop(0.85, 'rgba(230, 196, 114, 0.16)');
+            baseGrad.addColorStop(1, 'rgba(230, 196, 114, 0)');
+            ctx.strokeStyle = baseGrad;
+            ctx.lineWidth = 0.9;
             ctx.beginPath();
             ctx.moveTo(0, baselineY);
             ctx.lineTo(cssW, baselineY);
             ctx.stroke();
 
-            // Authentic cardiac monitor phosphor-sweep across 4 cycles per full width
-            const cyclesPerScreen = TOTAL_HEARTBEATS;
-            const headFraction = rawCycle < cyclesPerScreen ? rawCycle / cyclesPerScreen : (rawCycle % cyclesPerScreen) / cyclesPerScreen;
+            // Clean, surgical cardiac monitor sweep: 3 crisp cycles per screen width (2 full sweeps across 6 beats)
+            const cyclesPerScreen = 3;
+            const headFraction =
+              rawCycle < cyclesPerScreen
+                ? rawCycle / cyclesPerScreen
+                : (rawCycle % cyclesPerScreen) / cyclesPerScreen;
             const hasWrapped = rawCycle >= cyclesPerScreen;
-            const eraseGap = 0.075;
-            const segments = Math.max(240, Math.floor(cssW * 0.85));
+            const eraseGap = 0.085;
+            const segments = Math.max(240, Math.floor(cssW * 0.9));
 
             const flattenMix =
               elapsed > HEARTBEAT_PHASE_END_MS
-                ? Math.min(1, (elapsed - HEARTBEAT_PHASE_END_MS) / 1100)
+                ? Math.min(1, (elapsed - HEARTBEAT_PHASE_END_MS) / 1000)
                 : 0;
 
             for (let i = 0; i < segments; i++) {
@@ -238,30 +224,23 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
               if (hasWrapped && distBehind > 1 - eraseGap) continue;
 
               const persistence = hasWrapped
-                ? Math.pow(1 - distBehind / (1 - eraseGap), 1.35)
-                : Math.max(0.24, Math.pow(1 - Math.min(1, distBehind), 1.15));
+                ? Math.pow(1 - distBehind / (1 - eraseGap), 1.45)
+                : Math.max(0.18, Math.pow(1 - Math.min(1, distBehind), 1.2));
+              const edgeFade = Math.min(1, Math.min(n0 / 0.06, (1 - n0) / 0.06));
+              const alpha = persistence * edgeFade;
 
               const c0 = n0 * cyclesPerScreen;
               const c1 = n1 * cyclesPerScreen;
-              const v0 = evaluateEcgWaveform(c0) * (1 - flattenMix * 0.72);
-              const v1 = evaluateEcgWaveform(c1) * (1 - flattenMix * 0.72);
+              const v0 = evaluateEcgWaveform(c0) * (1 - flattenMix * 0.78);
+              const v1 = evaluateEcgWaveform(c1) * (1 - flattenMix * 0.78);
               const x0 = n0 * cssW;
               const x1 = n1 * cssW;
               const y0 = baselineY - v0 * amplitude;
               const y1 = baselineY - v1 * amplitude;
 
-              // Outer ruby-gold phosphor glow on R-peaks & bright tail
-              ctx.strokeStyle = `rgba(235, 112, 128, ${(persistence * 0.42).toFixed(3)})`;
-              ctx.lineWidth = 6.5;
-              ctx.lineCap = 'round';
-              ctx.beginPath();
-              ctx.moveTo(x0, y0);
-              ctx.lineTo(x1, y1);
-              ctx.stroke();
-
-              // Crisp bright golden-ivory monitor trace
-              ctx.strokeStyle = `rgba(255, 240, 196, ${(0.22 + persistence * 0.78).toFixed(3)})`;
-              ctx.lineWidth = 2.3;
+              // Subtle refined golden-white trace (clean & crisp, zero heavy smudge)
+              ctx.strokeStyle = `rgba(255, 241, 200, ${(alpha * 0.96).toFixed(3)})`;
+              ctx.lineWidth = 1.95;
               ctx.lineCap = 'round';
               ctx.beginPath();
               ctx.moveTo(x0, y0);
@@ -269,17 +248,16 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
               ctx.stroke();
             }
 
-            // Luminous moving monitor scan beam tip
+            // Crisp luminous monitor scan beam dot
             const headX = headFraction * cssW;
-            const tipV = evaluateEcgWaveform(headFraction * cyclesPerScreen) * (1 - flattenMix * 0.72);
+            const tipV = evaluateEcgWaveform(headFraction * cyclesPerScreen) * (1 - flattenMix * 0.78);
             const tipY = baselineY - tipV * amplitude;
             const peakBoost = Math.max(0, tipV);
 
-            const haloR = 14 + peakBoost * 20;
+            const haloR = 10 + peakBoost * 12;
             const tipHalo = ctx.createRadialGradient(headX, tipY, 0, headX, tipY, haloR);
-            tipHalo.addColorStop(0, 'rgba(255, 253, 242, 0.98)');
-            tipHalo.addColorStop(0.32, 'rgba(244, 206, 122, 0.8)');
-            tipHalo.addColorStop(0.68, 'rgba(230, 86, 108, 0.3)');
+            tipHalo.addColorStop(0, 'rgba(255, 254, 246, 0.98)');
+            tipHalo.addColorStop(0.4, 'rgba(244, 206, 122, 0.65)');
             tipHalo.addColorStop(1, 'rgba(212, 175, 95, 0)');
 
             ctx.fillStyle = tipHalo;
@@ -289,7 +267,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
 
             ctx.fillStyle = '#FFFFFF';
             ctx.beginPath();
-            ctx.arc(headX, tipY, 3.2 + peakBoost * 1.6, 0, Math.PI * 2);
+            ctx.arc(headX, tipY, 2.6 + peakBoost * 1.2, 0, Math.PI * 2);
             ctx.fill();
           }
 
@@ -422,27 +400,13 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         >
           <div className="relative flex items-center justify-center">
             {shockwaveKey > 0 && phase === 'heartbeat' && (
-              <>
-                <span
-                  key={`ring-a-${shockwaveKey}`}
-                  aria-hidden="true"
-                  className="animate-ecg-shockwave pointer-events-none absolute w-36 h-36 sm:w-44 sm:h-44 rounded-full border"
-                  style={{ borderColor: 'rgba(235, 108, 124, 0.72)' }}
-                />
-                <span
-                  key={`ring-b-${shockwaveKey}`}
-                  aria-hidden="true"
-                  className="animate-ecg-shockwave-gold pointer-events-none absolute w-36 h-36 sm:w-44 sm:h-44 rounded-full border"
-                  style={{ borderColor: `${accentColor}AA` }}
-                />
-              </>
+              <span
+                key={`ring-a-${shockwaveKey}`}
+                aria-hidden="true"
+                className="animate-ecg-shockwave pointer-events-none absolute w-36 h-36 sm:w-44 sm:h-44 rounded-full border"
+                style={{ borderColor: `${accentColor}88` }}
+              />
             )}
-
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute w-44 h-44 sm:w-52 sm:h-52 rounded-full border border-dashed opacity-25"
-              style={{ borderColor: accentColor }}
-            />
 
             <div className="relative">
               <ProsmedEmblem
@@ -552,7 +516,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
               className="animate-prosmed-rise-slow text-lg sm:text-2xl italic text-[#F8F5EE]"
               style={{ fontFamily: displayFamily }}
             >
-              Atelier du professeur · Faire rayonner la 106
+              Faire rayonner la 106
             </p>
           </div>
         )}

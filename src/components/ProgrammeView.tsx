@@ -229,19 +229,19 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
       if (!siteGainRef.current) {
         const gainNode = ctx.createGain();
-        // Alive from the very first moment: soft musical bed under the heartbeats,
-        // swelling to 1.0 on "Un cœur bat pour la 106" and settling to 0.48 for reading.
+        // Very hushed musical breath during the 6 heartbeats so every LUB-DUB stands out vividly,
+        // then swells dramatically to 1.0 on "Un cœur bat pour la 106" and settles to 0.48 for reading.
         gainNode.gain.value = showIntroRef.current
           ? symphonyCuedRef.current
             ? 1.0
-            : 0.24
+            : 0.09
           : 0.48;
         gainNode.connect(ctx.destination);
         siteGainRef.current = gainNode;
       }
       if (!heartbeatGainRef.current) {
         const hbGain = ctx.createGain();
-        hbGain.gain.value = 1.0;
+        hbGain.gain.value = 1.45;
         hbGain.connect(ctx.destination);
         heartbeatGainRef.current = hbGain;
       }
@@ -335,7 +335,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     if (siteAudioCtxRef.current && siteGainRef.current && siteAudioCtxRef.current.state === 'running') {
       const now = siteAudioCtxRef.current.currentTime;
       siteGainRef.current.gain.cancelScheduledValues(now);
-      siteGainRef.current.gain.setValueAtTime(0.24, now);
+      siteGainRef.current.gain.setValueAtTime(0.09, now);
     }
     setShowIntroSplash(true);
     setIntroReplayKey((k) => k + 1);
@@ -779,7 +779,18 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pt-1">
+          <div className="flex flex-col items-start gap-5 pt-1">
+            <div className="shrink-0">
+              <ProsmedEmblem
+                logoUrl={state.logoUrl}
+                primaryColor={palette.primary}
+                accentColor={palette.accent}
+                size={96}
+                inverted
+                ambientBeat
+              />
+            </div>
+
             <div className="space-y-2.5 max-w-2xl">
               {!isPublicLanding && (
                 <div className="text-xs font-medium text-white/80">
@@ -807,17 +818,6 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
               >
                 « {state.slogan} »
               </p>
-            </div>
-
-            <div className="shrink-0">
-              <ProsmedEmblem
-                logoUrl={state.logoUrl}
-                primaryColor={palette.primary}
-                accentColor={palette.accent}
-                size={96}
-                inverted
-                ambientBeat
-              />
             </div>
           </div>
 
