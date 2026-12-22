@@ -3,20 +3,15 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
-  Copy,
-  ExternalLink,
   Inbox,
-  KeyRound,
   Lock,
   LogOut,
   MailOpen,
-  RefreshCw,
   Send,
   Share2,
   Trash2,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import {
   onAuthStateChanged,
@@ -50,30 +45,21 @@ import {
   auth,
   CAMPAIGN_MESSAGES_COLLECTION,
   CANDIDATE_ADMIN_EMAIL,
-  claimServerAdminPasscode,
   consumeGoogleRedirectOutcome,
   db,
   deleteCampaignMessage,
-  deleteServerMessage,
-  fetchServerAdminAuthStatus,
-  fetchServerMessages,
-  FIREBASE_AUTH_SETTINGS_URL,
-  getCurrentHostname,
   getDirectMessagesTabUrl,
   handleFirestoreError,
   isCandidateAdmin,
   isEmbeddedInIframe,
-  loginServerAdminPasscode,
   MESSAGE_THEMES,
   OperationType,
   signInCandidateWithGoogle,
   signInCandidateWithRedirect,
   submitCampaignMessage,
   updateCampaignMessageStatus,
-  updateServerMessageStatus,
   type CampaignMessageDoc,
   type MessageTheme,
-  type ServerAuthStatus,
 } from '../firebase';
 
 interface ProgrammeViewProps {
@@ -141,25 +127,10 @@ function classifyPartner(target: string): {
   return { category: 'entreprises', label: 'Entreprises' };
 }
 
-function getMessageTimestampMs(item: CampaignMessageDoc): number {
-  if (typeof item.createdAtMs === 'number' && item.createdAtMs > 0) {
-    return item.createdAtMs;
-  }
-  if (item.createdAt) {
-    try {
-      return item.createdAt.toMillis();
-    } catch {
-      return 0;
-    }
-  }
-  return 0;
-}
-
-function formatMessageDate(item: CampaignMessageDoc): string {
-  const ms = getMessageTimestampMs(item);
-  if (!ms) return 'À l’instant';
+function formatMessageDate(ts: Timestamp | null): string {
+  if (!ts) return 'À l’instant';
   try {
-    return new Date(ms).toLocaleString('fr-FR', {
+    return ts.toDate().toLocaleString('fr-FR', {
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
@@ -341,40 +312,20 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     }
   }, [showIntroSplash]);
 
-  // Server-side passcode auth (primary, zero-popup) & optional Firebase Auth sync
+  // Firebase Google Auth & Candidate-Only Private Inbox
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
-  const [copiedHost, setCopiedHost] = useState(false);
   const [showRedirectHint, setShowRedirectHint] = useState(false);
-  const [showCodeLoginPanel, setShowCodeLoginPanel] = useState(false);
-  const [serverAuthStatus, setServerAuthStatus] = useState<ServerAuthStatus>({
-    available: false,
-    configured: false,
-    envLocked: false,
-  });
-  const [serverStatusLoaded, setServerStatusLoaded] = useState(false);
-  const [serverToken, setServerToken] = useState<string | null>(null);
-  const [claimEmail, setClaimEmail] = useState(CANDIDATE_ADMIN_EMAIL);
-  const [passcodeInput, setPasscodeInput] = useState('');
-  const [passcodeConfirm, setPasscodeConfirm] = useState('');
-  const [passcodeBusy, setPasscodeBusy] = useState(false);
-  const [passcodeError, setPasscodeError] = useState<string | null>(null);
 
-  const [firestoreMessages, setFirestoreMessages] = useState<CampaignMessageDoc[]>([]);
-  const [serverMessages, setServerMessages] = useState<CampaignMessageDoc[]>([]);
+  const [messages, setMessages] = useState<CampaignMessageDoc[]>([]);
   const [inboxFilter, setInboxFilter] = useState<'all' | 'new'>('all');
   const [inboxLoading, setInboxLoading] = useState(false);
-  const [serverInboxLoading, setServerInboxLoading] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
   const privateInboxRef = useRef<HTMLDivElement | null>(null);
-  const codePanelRef = useRef<HTMLDivElement | null>(null);
 
   const adminSignedIn = isCandidateAdmin(currentUser);
-  const hasAdminAccess = adminSignedIn || Boolean(serverToken);
-  const currentHostname = useMemo(() => getCurrentHostname(), []);
 
   const shareWebUrl =
     typeof window !== 'undefined'
@@ -405,73 +356,27 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
       setAuthReady(true);
       if (isCandidateAdmin(user)) {
         setAuthError(null);
-        setAuthErrorCode(null);
       }
     });
-    void consumeGoogleRedirectOutcome({ hasServerPasscode: false }).then((outcome) => {
+    void consumeGoogleRedirectOutcome().then((outcome) => {
       if (!outcome) return;
       if (outcome.status === 'signed_in') {
         setAuthError(null);
-        setAuthErrorCode(null);
         onNotify(outcome.message);
       } else if (outcome.status === 'error' || outcome.status === 'cancelled') {
         setAuthError(outcome.message);
-        setAuthErrorCode(outcome.code ?? null);
         setShowRedirectHint(true);
       }
     });
     return unsubscribe;
   }, [onNotify]);
 
-  // Probe server passcode auth availability on mount
-  useEffect(() => {
-    let active = true;
-    void fetchServerAdminAuthStatus().then((status) => {
-      if (!active) return;
-      setServerAuthStatus(status);
-      setServerStatusLoaded(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Load server-stored messages whenever unlocked with candidate passcode
-  const refreshServerMessages = useCallback(async (token: string) => {
-    setServerInboxLoading(true);
-    setInboxError(null);
-    try {
-      const list = await fetchServerMessages(token);
-      setServerMessages(list);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Chargement impossible.';
-      if (msg.includes('expirée')) {
-        setServerToken(null);
-        setServerMessages([]);
-        setShowCodeLoginPanel(true);
-        setPasscodeError('Session expirée. Saisissez votre code secret pour continuer.');
-      } else {
-        setInboxError(msg);
-      }
-    } finally {
-      setServerInboxLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!serverToken) {
-      setServerMessages([]);
-      setServerInboxLoading(false);
-      return;
-    }
-    void refreshServerMessages(serverToken);
-  }, [serverToken, refreshServerMessages]);
-
   // Attach live Firestore inbox ONLY when verified Google candidate admin is signed in
   useEffect(() => {
     if (!authReady || !adminSignedIn) {
-      setFirestoreMessages([]);
+      setMessages([]);
       setInboxLoading(false);
+      setInboxError(null);
       return;
     }
 
@@ -489,19 +394,16 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
       (snapshot) => {
         const next: CampaignMessageDoc[] = snapshot.docs.map((docSnap) => {
           const data = docSnap.data();
-          const createdAt = (data.createdAt as Timestamp | null) ?? null;
           return {
             id: docSnap.id,
             theme: (data.theme as MessageTheme) || MESSAGE_THEMES[0],
             author: typeof data.author === 'string' ? data.author : '',
             message: typeof data.message === 'string' ? data.message : '',
             status: data.status === 'read' ? 'read' : 'new',
-            createdAt,
-            createdAtMs: createdAt ? createdAt.toMillis() : undefined,
-            source: 'firestore',
+            createdAt: (data.createdAt as Timestamp | null) ?? null,
           };
         });
-        setFirestoreMessages(next);
+        setMessages(next);
         setInboxLoading(false);
       },
       (error) => {
@@ -517,25 +419,6 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
     return unsubscribe;
   }, [authReady, adminSignedIn]);
-
-  // Merge server messages + Firestore messages without duplicates
-  const messages = useMemo(() => {
-    const combined: CampaignMessageDoc[] = [...serverMessages];
-    for (const fsMsg of firestoreMessages) {
-      const fsMs = getMessageTimestampMs(fsMsg);
-      const duplicateInSrv = serverMessages.some((srv) => {
-        if (srv.message !== fsMsg.message || srv.author !== fsMsg.author || srv.theme !== fsMsg.theme) {
-          return false;
-        }
-        const srvMs = getMessageTimestampMs(srv);
-        return fsMs === 0 || srvMs === 0 || Math.abs(fsMs - srvMs) < 120_000;
-      });
-      if (!duplicateInSrv) {
-        combined.push(fsMsg);
-      }
-    }
-    return combined.sort((a, b) => getMessageTimestampMs(b) - getMessageTimestampMs(a));
-  }, [serverMessages, firestoreMessages]);
 
   // Smooth reading progress hairline & active chapter tracking
   useEffect(() => {
@@ -602,9 +485,6 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
       setMessage('');
       setSentConfirmation(true);
       onNotify('Votre message confidentiel a bien été envoyé.');
-      if (serverToken) {
-        void refreshServerMessages(serverToken);
-      }
     } catch {
       onNotify('Envoi impossible pour le moment. Veuillez réessayer.');
     } finally {
@@ -612,86 +492,13 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     }
   };
 
-  const handleOpenCodeLogin = () => {
-    setShowCodeLoginPanel((prev) => {
-      const next = !prev;
-      if (next) {
-        window.setTimeout(() => {
-          codePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 80);
-      }
-      return next;
-    });
-    setPasscodeError(null);
-  };
-
-  const handleLoginPasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasscodeError(null);
-    const trimmed = passcodeInput.trim();
-    if (!trimmed) {
-      setPasscodeError('Veuillez saisir votre code secret.');
-      return;
-    }
-    setPasscodeBusy(true);
-    const result = await loginServerAdminPasscode(trimmed);
-    setPasscodeBusy(false);
-
-    if (result.ok) {
-      setServerToken(result.token);
-      setPasscodeInput('');
-      setShowCodeLoginPanel(false);
-      onNotify('Messages déverrouillés.');
-      window.setTimeout(() => {
-        privateInboxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 180);
-    } else {
-      setPasscodeError(result.error);
-    }
-  };
-
-  const handleClaimPasscode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasscodeError(null);
-    const trimmed = passcodeInput.trim();
-    if (trimmed.length < 6) {
-      setPasscodeError('Choisissez un code secret d’au moins 6 caractères.');
-      return;
-    }
-    if (trimmed !== passcodeConfirm.trim()) {
-      setPasscodeError('Les deux saisies du code secret ne correspondent pas.');
-      return;
-    }
-    setPasscodeBusy(true);
-    const result = await claimServerAdminPasscode(claimEmail.trim(), trimmed);
-    setPasscodeBusy(false);
-
-    if (result.ok) {
-      setServerToken(result.token);
-      setServerAuthStatus((prev) => ({ ...prev, configured: true }));
-      setPasscodeInput('');
-      setPasscodeConfirm('');
-      setShowCodeLoginPanel(false);
-      onNotify('Code secret enregistré et messages déverrouillés.');
-      window.setTimeout(() => {
-        privateInboxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 180);
-    } else {
-      setPasscodeError(result.error);
-    }
-  };
-
   const handleAdminSignIn = async () => {
     setAuthBusy(true);
     setAuthError(null);
-    setAuthErrorCode(null);
-    const outcome = await signInCandidateWithGoogle({
-      hasServerPasscode: serverAuthStatus.available,
-    });
+    const outcome = await signInCandidateWithGoogle();
     setAuthBusy(false);
     if (outcome.status === 'signed_in') {
       setShowRedirectHint(false);
-      setShowCodeLoginPanel(false);
       onNotify(outcome.message);
       if (outcome.user && isCandidateAdmin(outcome.user)) {
         window.setTimeout(() => {
@@ -702,7 +509,6 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
       onNotify(outcome.message);
     } else {
       setAuthError(outcome.message);
-      setAuthErrorCode(outcome.code ?? null);
       setShowRedirectHint(true);
       onNotify(outcome.message);
     }
@@ -711,37 +517,17 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
   const handleAdminRedirectSignIn = async () => {
     setAuthBusy(true);
     setAuthError(null);
-    setAuthErrorCode(null);
-    const outcome = await signInCandidateWithRedirect({
-      hasServerPasscode: serverAuthStatus.available,
-    });
+    const outcome = await signInCandidateWithRedirect();
     if (outcome.status !== 'redirecting') {
       setAuthBusy(false);
       setAuthError(outcome.message);
-      setAuthErrorCode(outcome.code ?? null);
       onNotify(outcome.message);
-    }
-  };
-
-  const handleCopyHostname = async () => {
-    if (!currentHostname) return;
-    try {
-      await navigator.clipboard.writeText(currentHostname);
-      setCopiedHost(true);
-      onNotify(`Domaine copié : ${currentHostname}`);
-      window.setTimeout(() => setCopiedHost(false), 2500);
-    } catch {
-      onNotify(`Copiez ce domaine manuellement : ${currentHostname}`);
     }
   };
 
   const handleAdminSignOut = async () => {
     setAuthBusy(true);
     setAuthError(null);
-    setAuthErrorCode(null);
-    setServerToken(null);
-    setServerMessages([]);
-    setShowCodeLoginPanel(false);
     try {
       if (currentUser) {
         await signOut(auth);
@@ -749,7 +535,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
       setShowRedirectHint(false);
       onNotify('Déconnecté.');
     } catch {
-      onNotify('Session fermée.');
+      onNotify('Impossible de fermer la session.');
     } finally {
       setAuthBusy(false);
     }
@@ -758,27 +544,15 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
   const handleToggleMessageRead = async (item: CampaignMessageDoc) => {
     const nextStatus = item.status === 'new' ? 'read' : 'new';
     try {
-      if (item.source === 'server' && serverToken) {
-        await updateServerMessageStatus(serverToken, item.id, nextStatus);
-        setServerMessages((prev) =>
-          prev.map((m) => (m.id === item.id ? { ...m, status: nextStatus } : m))
-        );
-      } else {
-        await updateCampaignMessageStatus(item.id, nextStatus);
-      }
+      await updateCampaignMessageStatus(item.id, nextStatus);
     } catch {
       onNotify('Impossible de mettre à jour le statut.');
     }
   };
 
-  const handleDeleteMessage = async (item: CampaignMessageDoc) => {
+  const handleDeleteMessage = async (id: string) => {
     try {
-      if (item.source === 'server' && serverToken) {
-        await deleteServerMessage(serverToken, item.id);
-        setServerMessages((prev) => prev.filter((m) => m.id !== item.id));
-      } else {
-        await deleteCampaignMessage(item.id);
-      }
+      await deleteCampaignMessage(id);
       onNotify('Message supprimé.');
     } catch {
       onNotify('Impossible de supprimer ce message.');
@@ -1394,8 +1168,8 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             )}
           </div>
 
-          {/* Private Inbox — shown immediately once unlocked via server passcode OR verified Google account */}
-          {hasAdminAccess && (
+          {/* Private Inbox — shown automatically ONLY when verified Google email matches Tidiane's account */}
+          {adminSignedIn && currentUser && (
             <div ref={privateInboxRef} className="no-print pt-4 border-t border-black/10 space-y-4">
               <div className="bg-white border border-black/15 rounded-lg overflow-hidden">
                 {/* Admin Inbox Header */}
@@ -1407,17 +1181,14 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                         Boîte de réception privée · {state.candidateName}
                       </h3>
                       <p className="text-xs text-[#6B665D] tabular-nums">
-                        {adminSignedIn && currentUser?.email
-                          ? currentUser.email
-                          : `${CANDIDATE_ADMIN_EMAIL} (code serveur)`}{' '}
-                        · {messages.length} message
+                        {currentUser.email} · {messages.length} message
                         {messages.length > 1 ? 's' : ''}
                         {unreadCount > 0 ? ` (${unreadCount} non lu${unreadCount > 1 ? 's' : ''})` : ''}
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
                     <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-[#EAE5DC] text-xs">
                       <button
                         type="button"
@@ -1439,21 +1210,6 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                       </button>
                     </div>
 
-                    {serverToken && (
-                      <button
-                        type="button"
-                        onClick={() => void refreshServerMessages(serverToken)}
-                        disabled={serverInboxLoading}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#5C5850] hover:text-[#112545] rounded-md border border-black/10 bg-white cursor-pointer"
-                        title="Actualiser"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${serverInboxLoading ? 'animate-spin' : ''}`}
-                        />
-                        Actualiser
-                      </button>
-                    )}
-
                     <button
                       type="button"
                       onClick={handleAdminSignOut}
@@ -1467,7 +1223,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                 </div>
 
                 {/* Admin Inbox Body */}
-                {inboxLoading || serverInboxLoading ? (
+                {inboxLoading ? (
                   <div className="p-6 text-sm text-[#6B665D]">Chargement des messages…</div>
                 ) : inboxError ? (
                   <div className="p-6 text-sm text-[#7D2E2E]">{inboxError}</div>
@@ -1483,7 +1239,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                       const isNew = item.status === 'new';
                       return (
                         <li
-                          key={`${item.source ?? 'srv'}-${item.id}`}
+                          key={item.id}
                           className={`px-5 py-4 space-y-2 ${isNew ? 'bg-[#FAF8F2]' : 'bg-white'}`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1503,7 +1259,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
                             <div className="flex items-center gap-3 text-[#6B665D]">
                               <span className="tabular-nums">
-                                {formatMessageDate(item)}
+                                {formatMessageDate(item.createdAt)}
                               </span>
                               <button
                                 type="button"
@@ -1516,7 +1272,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteMessage(item)}
+                                onClick={() => handleDeleteMessage(item.id)}
                                 className="hover:text-[#7D2E2E] cursor-pointer"
                                 aria-label="Supprimer ce message"
                                 title="Supprimer"
@@ -1538,205 +1294,22 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             </div>
           )}
 
-          {/* Direct Code Secret Unlock Panel (opens when clicking "Se connecter" in footer — zero Google popup!) */}
-          {!hasAdminAccess && showCodeLoginPanel && (
-            <div
-              ref={codePanelRef}
-              className="no-print bg-white border border-black/15 rounded-lg p-5 md:p-6 space-y-4"
-            >
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-white shrink-0"
-                    style={{ backgroundColor: palette.primary }}
-                  >
-                    <KeyRound className="w-4 h-4" />
-                  </div>
-                  <div className="space-y-0.5">
-                    <h3 className="text-sm font-semibold" style={{ color: palette.primary }}>
-                      {serverAuthStatus.available && !serverAuthStatus.configured
-                        ? 'Définir votre code secret'
-                        : 'Accès aux messages reçus'}
-                    </h3>
-                    <p className="text-xs text-[#5C5850]">
-                      {serverAuthStatus.available
-                        ? serverAuthStatus.configured
-                          ? 'Saisissez votre code secret pour déverrouiller tous les messages enregistrés sur le serveur.'
-                          : 'Définissez une seule fois votre code secret pour lire vos messages directement ici.'
-                        : 'Activez le stockage serveur (Vercel KV / Upstash Redis) avec la variable CANDIDATE_ADMIN_PASSCODE ou connectez-vous avec Google.'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCodeLoginPanel(false)}
-                  className="p-1 text-[#6B665D] hover:text-[#112545] cursor-pointer"
-                  aria-label="Fermer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {passcodeError && (
-                <div className="rounded-md bg-[#FDF6F6] border border-[#E5C6C6] px-3.5 py-2.5 text-xs text-[#7D2E2E]">
-                  {passcodeError}
-                </div>
-              )}
-
-              {!serverStatusLoaded ? (
-                <div className="text-xs text-[#6B665D]">Vérification du serveur…</div>
-              ) : serverAuthStatus.available ? (
-                serverAuthStatus.configured ? (
-                  <form onSubmit={handleLoginPasscode} className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="password"
-                      value={passcodeInput}
-                      onChange={(e) => setPasscodeInput(e.target.value)}
-                      autoComplete="current-password"
-                      placeholder="Saisissez votre code secret"
-                      className="flex-1 px-3.5 py-2.5 text-sm rounded-md border border-black/15 bg-[#FAF9F6] focus:bg-white focus:outline-none focus:border-[#112545]"
-                      required
-                      autoFocus
-                    />
-                    <button
-                      type="submit"
-                      disabled={passcodeBusy}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 disabled:opacity-60 whitespace-nowrap cursor-pointer"
-                      style={{ backgroundColor: palette.primary }}
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>{passcodeBusy ? 'Vérification…' : 'Déverrouiller'}</span>
-                    </button>
-                  </form>
-                ) : (
-                  <form onSubmit={handleClaimPasscode} className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <input
-                        type="email"
-                        value={claimEmail}
-                        onChange={(e) => setClaimEmail(e.target.value)}
-                        placeholder="E-mail candidat"
-                        className="px-3 py-2 text-xs rounded-md border border-black/15 bg-[#FAF9F6] focus:bg-white focus:outline-none focus:border-[#112545]"
-                        required
-                      />
-                      <input
-                        type="password"
-                        value={passcodeInput}
-                        onChange={(e) => setPasscodeInput(e.target.value)}
-                        autoComplete="new-password"
-                        placeholder="Code secret (6+ car.)"
-                        className="px-3 py-2 text-xs rounded-md border border-black/15 bg-white focus:outline-none focus:border-[#112545]"
-                        required
-                      />
-                      <input
-                        type="password"
-                        value={passcodeConfirm}
-                        onChange={(e) => setPasscodeConfirm(e.target.value)}
-                        autoComplete="new-password"
-                        placeholder="Confirmer le code"
-                        className="px-3 py-2 text-xs rounded-md border border-black/15 bg-white focus:outline-none focus:border-[#112545]"
-                        required
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={passcodeBusy}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
-                      style={{ backgroundColor: palette.primary }}
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>
-                        {passcodeBusy ? 'Enregistrement…' : 'Enregistrer et ouvrir mes messages'}
-                      </span>
-                    </button>
-                  </form>
-                )
+          {/* Clear inline notice only if signed in with another Google account or an error occurs */}
+          {!adminSignedIn && (authError || currentUser) && (
+            <div className="no-print rounded-lg border border-[#E5C6C6] bg-[#FDF6F6] px-4 py-3 text-xs text-[#7D2E2E] leading-relaxed">
+              {currentUser && !authError ? (
+                <p>
+                  Connecté avec <strong className="text-[#1C1A17]">{currentUser.email}</strong>. Seul le compte{' '}
+                  <strong className="text-[#1C1A17]">{CANDIDATE_ADMIN_EMAIL}</strong> est autorisé à consulter les messages reçus.
+                </p>
               ) : (
-                <div className="rounded-md bg-[#FAF8F2] border border-[#E4D9C2] px-3.5 py-3 text-xs text-[#4E4A42] space-y-1.5 leading-relaxed">
-                  <p>
-                    Pour activer la sauvegarde serveur et le déverrouillage par code sur Vercel, connectez une base gratuite <strong>Upstash Redis</strong> dans <strong>Vercel → Storage</strong> et ajoutez la variable <strong>CANDIDATE_ADMIN_PASSCODE</strong> dans <strong>Vercel → Settings → Environment Variables</strong>, puis redéployez.
-                  </p>
-                </div>
-              )}
-
-              {/* Discreet secondary Google option (optional cloud sync) */}
-              <div className="pt-3 border-t border-black/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B665D]">
-                <span>Synchronisation cloud Google (optionnelle) :</span>
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handleAdminSignIn}
-                    disabled={authBusy}
-                    className="font-semibold hover:underline cursor-pointer"
-                    style={{ color: palette.primary }}
-                  >
-                    {authBusy ? 'Connexion…' : 'Se connecter avec Google'}
-                  </button>
-                  {showRedirectHint &&
-                    (isEmbeddedInIframe() ? (
-                      <a
-                        href={isPublicLanding ? shareWebUrl : getDirectMessagesTabUrl()}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="underline text-[#6B665D] hover:text-[#112545]"
-                      >
-                        Ouvrir dans un nouvel onglet
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleAdminRedirectSignIn}
-                        disabled={authBusy}
-                        className="underline text-[#6B665D] hover:text-[#112545] cursor-pointer"
-                      >
-                        Redirection Google
-                      </button>
-                    ))}
-                </div>
-              </div>
-
-              {!adminSignedIn && (authError || currentUser) && (
-                <div className="rounded-md border border-[#E5C6C6] bg-[#FDF6F6] px-3.5 py-3 text-xs text-[#7D2E2E] space-y-2 leading-relaxed">
-                  {currentUser && !authError && (
-                    <p>
-                      Connecté avec <strong className="text-[#1C1A17]">{currentUser.email}</strong>. Seul le compte{' '}
-                      <strong className="text-[#1C1A17]">{CANDIDATE_ADMIN_EMAIL}</strong> est autorisé.
-                    </p>
-                  )}
-                  {authError && <p>{authError}</p>}
-                  {authErrorCode === 'auth/unauthorized-domain' && currentHostname && (
-                    <div className="flex flex-wrap items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={handleCopyHostname}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-white border border-[#D8B4B4] font-semibold text-[#112545] hover:bg-[#FAF9F6] cursor-pointer"
-                      >
-                        {copiedHost ? (
-                          <Check className="w-3.5 h-3.5 text-[#1F5C42]" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedHost ? 'Domaine copié' : `Copier ${currentHostname}`}</span>
-                      </button>
-                      <a
-                        href={FIREBASE_AUTH_SETTINGS_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-white font-semibold hover:opacity-90"
-                        style={{ backgroundColor: palette.primary }}
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Autoriser sur Firebase</span>
-                      </a>
-                    </div>
-                  )}
-                </div>
+                <p>{authError}</p>
               )}
             </div>
           )}
         </section>
 
-        {/* Quiet Single-Line Institutional Footer with Discreet Code Sign-In */}
+        {/* Quiet Single-Line Institutional Footer with Discreet Google Sign-In */}
         <footer className="pt-6 border-t border-black/10 flex flex-wrap items-center justify-between gap-3 text-xs text-[#6B665D]">
           <span>
             {state.associationName} · {state.candidateName}
@@ -1749,17 +1322,62 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             >
               {state.contactEmail}
             </a>
-            {!hasAdminAccess && (
+            {!adminSignedIn && (
               <span className="no-print inline-flex items-center gap-2">
                 <span aria-hidden="true" className="text-black/20">·</span>
-                <button
-                  type="button"
-                  onClick={handleOpenCodeLogin}
-                  className="hover:underline cursor-pointer"
-                  style={{ color: palette.primary }}
-                >
-                  {showCodeLoginPanel ? 'Masquer la connexion' : 'Se connecter'}
-                </button>
+                {currentUser ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleAdminSignIn}
+                      disabled={authBusy}
+                      className="hover:underline cursor-pointer"
+                      style={{ color: palette.primary }}
+                    >
+                      Changer de compte Google
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAdminSignOut}
+                      disabled={authBusy}
+                      className="text-[#7A746A] hover:text-[#1C1A17] cursor-pointer"
+                    >
+                      Déconnexion
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleAdminSignIn}
+                      disabled={authBusy}
+                      className="hover:underline cursor-pointer"
+                      style={{ color: palette.primary }}
+                    >
+                      {authBusy ? 'Connexion…' : 'Se connecter avec Google'}
+                    </button>
+                    {showRedirectHint &&
+                      (isEmbeddedInIframe() ? (
+                        <a
+                          href={isPublicLanding ? shareWebUrl : getDirectMessagesTabUrl()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline text-[#6B665D] hover:text-[#112545]"
+                        >
+                          Ouvrir dans un nouvel onglet
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleAdminRedirectSignIn}
+                          disabled={authBusy}
+                          className="underline text-[#6B665D] hover:text-[#112545] cursor-pointer"
+                        >
+                          Redirection Google
+                        </button>
+                      ))}
+                  </>
+                )}
               </span>
             )}
           </div>
