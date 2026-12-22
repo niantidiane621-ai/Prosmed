@@ -17,15 +17,14 @@ import {
   Copy,
   Check,
   ExternalLink,
-  AlertTriangle,
 } from 'lucide-react';
 import type { CampaignState, PosterFormat, PosterTemplate, StudioView } from './types/campaign';
 import {
   FORMAT_DIMENSIONS,
+  ensureInteractiveProgrammeUrl,
   getInitialCampaignState,
   isPrivatePreviewHost,
   isUnreachableQrUrl,
-  normalizeQrUrl,
   resolveEffectiveQrUrl,
 } from './data/presets';
 import { downloadProgrammePdf } from './utils/programmePdf';
@@ -44,21 +43,43 @@ import {
 } from './utils/audioStorage';
 import { probeAudioDuration, type SceneVoiceMap } from './utils/sceneScripts';
 
-const STORAGE_KEY = 'prosmed_campaign_poster_v16';
-const PREV_STORAGE_KEY = 'prosmed_campaign_poster_v15';
+const STORAGE_KEY = 'prosmed_campaign_poster_v20';
+const PREV_STORAGE_KEY = 'prosmed_campaign_poster_v19';
 
 function loadInitialState(): CampaignState {
   const defaults = getInitialCampaignState();
+  const healPartnerTargets = (targets: string[] | undefined): string[] => {
+    if (!Array.isArray(targets) || targets.length === 0) {
+      return defaults.partnerTargets;
+    }
+    return targets.map((item) =>
+      item.trim() === 'Banques et partenaires étudiants'
+        ? 'Banques, Wave, Orange Money, Yas et partenaires étudiants'
+        : item
+    );
+  };
+  const healBgPhotoUrl = (candidate: string | undefined): string => {
+    const val = (candidate || '').trim();
+    if (
+      !val ||
+      val === '/assets/aistudio/IMG_1098_bb0cb9f6.jpeg' ||
+      val === '/assets/aistudio/galien_portrait_sharp.jpg' ||
+      val === '/assets/aistudio/IMG_1098_nettete.jpg'
+    ) {
+      return defaults.galaBgPhotoUrl;
+    }
+    return val;
+  };
   const healQrUrl = (candidate: string | undefined): string => {
-    const val = normalizeQrUrl(candidate || '');
+    const val = ensureInteractiveProgrammeUrl(candidate || '');
     if (!val) return defaults.qrUrl;
     if (typeof window !== 'undefined') {
       const host = window.location.hostname;
       if (!isPrivatePreviewHost(host) && isUnreachableQrUrl(val)) {
-        return `${window.location.origin}/#programme`;
+        return `${window.location.origin}/programme`;
       }
       if (val.includes('prosmed-programme.org')) {
-        return `${window.location.origin}/#programme`;
+        return `${window.location.origin}/programme`;
       }
     }
     return val;
@@ -70,6 +91,7 @@ function loadInitialState(): CampaignState {
       return {
         ...defaults,
         ...parsed,
+        galaBgPhotoUrl: healBgPhotoUrl(parsed.galaBgPhotoUrl),
         qrUrl: healQrUrl(parsed.qrUrl),
         pillars:
           Array.isArray(parsed.pillars) && parsed.pillars.length > 0
@@ -79,14 +101,11 @@ function loadInitialState(): CampaignState {
           Array.isArray(parsed.roadmap) && parsed.roadmap.length > 0
             ? parsed.roadmap
             : defaults.roadmap,
-        partnerTargets:
-          Array.isArray(parsed.partnerTargets) && parsed.partnerTargets.length > 0
-            ? parsed.partnerTargets
-            : defaults.partnerTargets,
+        partnerTargets: healPartnerTargets(parsed.partnerTargets),
       };
     }
 
-    // One-time migration from v15: replace old 100-day roadmap with concrete objectives
+    // One-time migration from v19: preserve user edits while updating partner targets
     const prevRaw = window.localStorage.getItem(PREV_STORAGE_KEY);
     if (prevRaw) {
       const prev = JSON.parse(prevRaw) as Partial<CampaignState>;
@@ -94,15 +113,16 @@ function loadInitialState(): CampaignState {
         ...defaults,
         ...prev,
         qrUrl: healQrUrl(prev.qrUrl),
-        roadmap: defaults.roadmap,
+        galaBgPhotoUrl: healBgPhotoUrl(prev.galaBgPhotoUrl),
         pillars:
           Array.isArray(prev.pillars) && prev.pillars.length > 0
             ? prev.pillars
             : defaults.pillars,
-        partnerTargets:
-          Array.isArray(prev.partnerTargets) && prev.partnerTargets.length > 0
-            ? prev.partnerTargets
-            : defaults.partnerTargets,
+        roadmap:
+          Array.isArray(prev.roadmap) && prev.roadmap.length > 0
+            ? prev.roadmap
+            : defaults.roadmap,
+        partnerTargets: healPartnerTargets(prev.partnerTargets),
       };
     }
     return defaults;
@@ -113,9 +133,14 @@ function loadInitialState(): CampaignState {
 
 function isProgrammeLocation(): boolean {
   if (typeof window === 'undefined') return false;
+  const hash = window.location.hash.toLowerCase();
+  const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const params = new URLSearchParams(window.location.search);
   return (
-    window.location.hash === '#programme' ||
-    window.location.pathname.replace(/\/+$/, '').endsWith('/programme')
+    hash === '#programme' ||
+    pathname === '/programme' ||
+    pathname.endsWith('/programme') ||
+    params.get('view') === 'programme'
   );
 }
 
@@ -132,9 +157,9 @@ export default function App() {
   const [voiceNoteUrl, setVoiceNoteUrl] = useState<string | null>(null);
   const [voiceNoteFileName, setVoiceNoteFileName] = useState<string | null>(null);
   const [sceneVoices, setSceneVoices] = useState<SceneVoiceMap>({});
+  const [sceneVoicesLoaded, setSceneVoicesLoaded] = useState<boolean>(false);
   const [pngShareModal, setPngShareModal] = useState(false);
   const [copiedShareType, setCopiedShareType] = useState<'link' | 'msg' | null>(null);
-  const [focusQrSignal, setFocusQrSignal] = useState<number>(0);
   const [isPublicLanding, setIsPublicLanding] = useState<boolean>(() => isProgrammeLocation());
 
   const stageRef = useRef<HTMLDivElement>(null);
@@ -184,7 +209,9 @@ export default function App() {
         for (const [sceneId, rec] of Object.entries(records)) {
           const url = URL.createObjectURL(rec.blob);
           const durationSec =
-            rec.durationSec && rec.durationSec > 0 ? rec.durationSec : await probeAudioDuration(url);
+            rec.durationSec && rec.durationSec > 0
+              ? rec.durationSec
+              : await probeAudioDuration(url, rec.blob);
           if (!active) {
             URL.revokeObjectURL(url);
             return;
@@ -201,6 +228,9 @@ export default function App() {
       })
       .catch(() => {
         // Ignore IndexedDB errors
+      })
+      .finally(() => {
+        if (active) setSceneVoicesLoaded(true);
       });
 
     return () => {
@@ -215,11 +245,17 @@ export default function App() {
   }, []);
 
   const handleSaveSceneVoice = useCallback(
-    async (sceneId: string, blob: Blob, fileName: string) => {
+    async (
+      sceneId: string,
+      blob: Blob,
+      fileName: string,
+      fallbackDurationSec?: number,
+      silent?: boolean
+    ) => {
       const prev = sceneVoicesRef.current[sceneId];
       if (prev) URL.revokeObjectURL(prev.url);
       const nextUrl = URL.createObjectURL(blob);
-      const durationSec = await probeAudioDuration(nextUrl);
+      const durationSec = await probeAudioDuration(nextUrl, blob, fallbackDurationSec);
       const nextMap: SceneVoiceMap = {
         ...sceneVoicesRef.current,
         [sceneId]: { url: nextUrl, blob, fileName, durationSec },
@@ -238,7 +274,9 @@ export default function App() {
       } catch {
         // Keep in-memory playback active even if storage is unavailable
       }
-      notify('Lecture enregistrée avec votre voix.');
+      if (!silent) {
+        notify('Lecture enregistrée.');
+      }
     },
     [notify]
   );
@@ -406,10 +444,7 @@ export default function App() {
       link.click();
       document.body.removeChild(link);
       window.setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
-      const shareUrl =
-        state.qrUrl && state.qrUrl.trim().length > 0
-          ? state.qrUrl.trim()
-          : `${window.location.origin}/#programme`;
+      const shareUrl = resolveEffectiveQrUrl(state.qrUrl);
       try {
         await navigator.clipboard.writeText(shareUrl);
       } catch {
@@ -599,6 +634,7 @@ export default function App() {
             voiceNoteUrl={voiceNoteUrl}
             voiceNoteFileName={voiceNoteFileName}
             sceneVoices={sceneVoices}
+            sceneVoicesLoaded={sceneVoicesLoaded}
             onSaveVoiceNote={handleSaveVoiceNote}
             onRemoveVoiceNote={handleRemoveVoiceNote}
             onSaveSceneVoice={handleSaveSceneVoice}
@@ -612,6 +648,7 @@ export default function App() {
         <main className="flex-1">
           <ProgrammeView
             state={state}
+            isPublicLanding={isPublicLanding}
             voiceNoteUrl={voiceNoteUrl}
             voiceNoteFileName={voiceNoteFileName}
             sceneVoices={sceneVoices}
@@ -692,7 +729,6 @@ export default function App() {
               voiceNoteFileName={voiceNoteFileName}
               onSaveVoiceNote={handleSaveVoiceNote}
               onRemoveVoiceNote={handleRemoveVoiceNote}
-              focusQrSignal={focusQrSignal}
             />
           </div>
 
@@ -805,55 +841,35 @@ export default function App() {
             </div>
 
             {/* Quiet Bottom Zoom & Spec Strip */}
-            <div className="no-print w-full max-w-4xl space-y-2">
-              {isUnreachableQrUrl(state.qrUrl) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300/90 text-[11px] text-amber-950">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                    <span>
-                      <strong>QR code en aperçu privé :</strong> indiquez votre adresse <strong>.vercel.app</strong> (une fois déployé sur Vercel) pour un scan sans erreur sur téléphone.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFocusQrSignal((n) => n + 1)}
-                    className="px-2.5 py-1 text-[11px] font-semibold bg-[#112545] text-white rounded-md hover:bg-[#1A3561] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Lien .vercel.app
-                  </button>
-                </div>
-              )}
+            <div className="no-print w-full max-w-4xl flex items-center justify-between gap-4 text-xs text-[#6B665D]">
+              <span className="truncate">
+                {dims.label} · {dims.ratioLabel}
+              </span>
 
-              <div className="flex items-center justify-between gap-4 text-xs text-[#6B665D]">
-                <span className="truncate">
-                  {dims.label} · {dims.ratioLabel}
-                </span>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setZoomOffset((z) => Math.max(-0.4, Number((z - 0.1).toFixed(2))))}
-                    className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
-                    aria-label="Réduire le zoom"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoomOffset(0)}
-                    className="px-2 py-1 min-w-[46px] text-center font-medium tabular-nums text-[#1C1A17] cursor-pointer"
-                  >
-                    {Math.round(effectiveScale * 100)}%
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setZoomOffset((z) => Math.min(0.45, Number((z + 0.1).toFixed(2))))}
-                    className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
-                    aria-label="Augmenter le zoom"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setZoomOffset((z) => Math.max(-0.4, Number((z - 0.1).toFixed(2))))}
+                  className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
+                  aria-label="Réduire le zoom"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoomOffset(0)}
+                  className="px-2 py-1 min-w-[46px] text-center font-medium tabular-nums text-[#1C1A17] cursor-pointer"
+                >
+                  {Math.round(effectiveScale * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZoomOffset((z) => Math.min(0.45, Number((z + 0.1).toFixed(2))))}
+                  className="p-1.5 rounded-md bg-white border border-[#D8D3C9] hover:bg-[#FAF9F6] text-[#1C1A17] cursor-pointer"
+                  aria-label="Augmenter le zoom"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
               </div>
             </div>
           </section>
@@ -887,11 +903,7 @@ export default function App() {
           </div>
 
           <a
-            href={
-              state.qrUrl && state.qrUrl.trim().length > 0
-                ? state.qrUrl.trim()
-                : `${window.location.origin}/#programme`
-            }
+            href={resolveEffectiveQrUrl(state.qrUrl)}
             target={
               state.qrUrl && !isUnreachableQrUrl(state.qrUrl) ? '_blank' : undefined
             }
@@ -904,16 +916,14 @@ export default function App() {
               if (!state.qrUrl || isUnreachableQrUrl(state.qrUrl)) {
                 e.preventDefault();
                 setPngShareModal(false);
-                window.history.replaceState(null, '', '#programme');
+                window.history.replaceState(null, '', '/programme');
                 setView('programme');
               }
             }}
             className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF8F3] border border-[#E4E0D8] text-xs font-medium text-[#112545] hover:underline"
           >
             <span className="truncate">
-              {state.qrUrl && state.qrUrl.trim().length > 0
-                ? state.qrUrl.trim()
-                : `${window.location.origin}/#programme`}
+              {resolveEffectiveQrUrl(state.qrUrl)}
             </span>
             <ExternalLink className="w-3.5 h-3.5 shrink-0 text-[#B58B3E]" />
           </a>
@@ -922,10 +932,7 @@ export default function App() {
             <button
               type="button"
               onClick={async () => {
-                const url =
-                  state.qrUrl && state.qrUrl.trim().length > 0
-                    ? state.qrUrl.trim()
-                    : `${window.location.origin}/#programme`;
+                const url = resolveEffectiveQrUrl(state.qrUrl);
                 try {
                   await navigator.clipboard.writeText(url);
                   setCopiedShareType('link');
@@ -948,10 +955,7 @@ export default function App() {
             <button
               type="button"
               onClick={async () => {
-                const url =
-                  state.qrUrl && state.qrUrl.trim().length > 0
-                    ? state.qrUrl.trim()
-                    : `${window.location.origin}/#programme`;
+                const url = resolveEffectiveQrUrl(state.qrUrl);
                 const text = `${state.candidateName} · ${state.roleTitle}\nDécouvrez tout mon programme détaillé ici :\n${url}`;
                 try {
                   await navigator.clipboard.writeText(text);

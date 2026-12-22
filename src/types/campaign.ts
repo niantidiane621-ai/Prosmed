@@ -59,6 +59,16 @@ export interface JourneySlide {
   isSecondarySlot?: boolean;
 }
 
+export interface OpeningSlide {
+  id: string;
+  src: string;
+  badge: string;
+  caption: string;
+  offsetX: number;
+  offsetY: number;
+  zoom: number;
+}
+
 export interface CampaignState {
   associationName: string;
   promoLabel: string;
@@ -85,6 +95,7 @@ export interface CampaignState {
   secondaryPhotoCaption: string;
   secondaryPhotoOffsetY: number;
   galaPhotoScale: number;
+  showForegroundPhoto?: boolean;
   galaBgPhotoUrl: string;
   showGalaBgPhoto: boolean;
   galaBgOpacity: number;

@@ -26,6 +26,7 @@ interface CapturedPhotoJob {
   filter: string;
   grayscale: boolean;
   vignette: boolean;
+  fadeBottomColor: string | null;
   opacity: number;
   fallbackImg: HTMLImageElement;
 }
@@ -294,6 +295,21 @@ async function drawPhotoJob(
       tCtx.fillRect(0, 0, dw, dh);
     }
 
+    if (job.fadeBottomColor) {
+      const cleanHex = job.fadeBottomColor.replace('#', '');
+      if (cleanHex.length === 6) {
+        const r = parseInt(cleanHex.slice(0, 2), 16);
+        const g = parseInt(cleanHex.slice(2, 4), 16);
+        const b = parseInt(cleanHex.slice(4, 6), 16);
+        const bgGrad = tCtx.createLinearGradient(0, dh * 0.62, 0, dh);
+        bgGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0)`);
+        bgGrad.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.52)`);
+        bgGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.96)`);
+        tCtx.fillStyle = bgGrad;
+        tCtx.fillRect(0, dh * 0.6, dw, dh * 0.4);
+      }
+    }
+
     targetCtx.save();
     targetCtx.globalAlpha = job.opacity;
     traceRoundedRect(targetCtx, dx, dy, dw, dh, scaledRadii);
@@ -426,6 +442,7 @@ async function renderPosterToMasterCanvas(
       filter,
       grayscale: filter.includes('grayscale'),
       vignette: img.getAttribute('data-export-vignette') === 'true',
+      fadeBottomColor: img.getAttribute('data-export-fade-bottom'),
       opacity,
       fallbackImg: img,
     });
@@ -659,7 +676,7 @@ export async function exportPosterToClickablePdf(
       linkUrl && linkUrl.trim().length > 0
         ? linkUrl.trim()
         : typeof window !== 'undefined'
-          ? `${window.location.origin}${window.location.pathname}#programme`
+          ? `${window.location.origin}/programme`
           : '';
 
     if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {

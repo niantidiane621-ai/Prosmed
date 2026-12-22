@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Mic, Play, Square, Trash2, Upload, Volume2 } from 'lucide-react';
 import type { SceneVoiceEntry } from '../utils/sceneScripts';
+import { startMicRecording, type ActiveMicSession } from '../utils/micRecorder';
 
 interface SceneVoiceBarProps {
   sceneId: string;
@@ -10,7 +11,7 @@ interface SceneVoiceBarProps {
   accentColor: string;
   inverted?: boolean;
   readOnly?: boolean;
-  onSave: (sceneId: string, blob: Blob, fileName: string) => void;
+  onSave: (sceneId: string, blob: Blob, fileName: string, fallbackDurationSec?: number) => void;
   onRemove: (sceneId: string) => void;
   onNotify: (msg: string) => void;
 }
@@ -40,20 +41,11 @@ export const SceneVoiceBar: React.FC<SceneVoiceBarProps> = ({
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<number | null>(null);
+  const micSessionRef = useRef<ActiveMicSession | null>(null);
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
+      micSessionRef.current?.abort();
     };
   }, []);
 
@@ -77,44 +69,30 @@ export const SceneVoiceBar: React.FC<SceneVoiceBarProps> = ({
   };
 
   const startMic = async () => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      onNotify('L’enregistrement micro n’est pas disponible. Vous pouvez importer un audio.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      chunksRef.current = [];
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' });
-        stream.getTracks().forEach((t) => t.stop());
-        if (timerRef.current) {
-          window.clearInterval(timerRef.current);
-          timerRef.current = null;
-        }
+    setRecSec(0);
+    const session = await startMicRecording({
+      onTick: (sec) => setRecSec(sec),
+      onError: (msg) => {
+        micSessionRef.current = null;
         setIsRecording(false);
         setRecSec(0);
-        if (blob.size > 0) {
-          onSave(sceneId, blob, `lecture-${sceneId}.webm`);
-        }
-      };
-      recorderRef.current = rec;
-      rec.start();
+        onNotify(msg);
+      },
+      onComplete: ({ blob, ext, durationSec }) => {
+        micSessionRef.current = null;
+        setIsRecording(false);
+        setRecSec(0);
+        onSave(sceneId, blob, `lecture-${sceneId}.${ext}`, durationSec);
+      },
+    });
+    if (session) {
+      micSessionRef.current = session;
       setIsRecording(true);
-      setRecSec(0);
-      timerRef.current = window.setInterval(() => setRecSec((v) => v + 1), 1000);
-    } catch {
-      onNotify('Micro inaccessible. Autorisez le micro ou importez un fichier audio.');
     }
   };
 
   const stopMic = () => {
-    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      recorderRef.current.stop();
-    }
+    micSessionRef.current?.stop();
   };
 
   const handleFile = (file: File | undefined) => {

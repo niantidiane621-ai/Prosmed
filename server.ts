@@ -1,7 +1,34 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+
+// Dedicated v1beta client for Gemini 3.8 TTS (reused once GEMINI_API_KEY is present)
+let cachedAudioAiKey = '';
+let cachedAudioAi: GoogleGenAI | null = null;
+
+function getAudioAi(): GoogleGenAI | null {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  if (!key) return null;
+  if (!cachedAudioAi || cachedAudioAiKey !== key) {
+    cachedAudioAiKey = key;
+    cachedAudioAi = new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        timeout: 120_000,
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedAudioAi;
+}
+
+const ALLOWED_TTS_VOICES = new Set(['Charon', 'Fenrir', 'Kore', 'Puck', 'Zephyr']);
 
 const PORT = Number(process.env.PORT) || 3000;
 const PDF_DIR = path.resolve(process.cwd(), 'data');
@@ -143,6 +170,107 @@ async function startServer() {
       url: PDF_PUBLIC_URL,
       sizeBytes: buffer.byteLength,
     });
+  });
+
+  app.post('/api/voiceover/synthesize', async (req, res) => {
+    if (!isAllowedOrigin(req)) {
+      res.status(403).json({ error: 'Origine non autorisée.' });
+      return;
+    }
+
+    const audioAi = getAudioAi();
+    if (!audioAi) {
+      res.status(503).json({
+        error:
+          'Service de synthèse vocale non activé : sélectionnez une clé Gemini dans Settings > Secrets puis réessayez.',
+      });
+      return;
+    }
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText || rawText.length > 2500) {
+      res.status(400).json({ error: 'Texte de narration invalide ou trop long.' });
+      return;
+    }
+
+    const rawVoice = typeof req.body?.voice === 'string' ? req.body.voice.trim() : 'Fenrir';
+    const voice = ALLOWED_TTS_VOICES.has(rawVoice) ? rawVoice : 'Fenrir';
+
+    const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim().slice(0, 320) : '';
+    const style =
+      rawStyle ||
+      'Voix off professionnelle française dynamique, chaleureuse, naturelle et fédératrice.';
+
+    const synthesizeWithModel = async (model: 'gemini-3.8-flash-lite-tts' | 'gemini-3.8-flash-tts') => {
+      return audioAi.interactions.create({
+        model,
+        input: [
+          {
+            type: 'text',
+            text: rawText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: 'fr-FR',
+              voice,
+            },
+          ],
+        },
+        store: false,
+      });
+    };
+
+    try {
+      let interaction;
+      try {
+        interaction = await synthesizeWithModel('gemini-3.8-flash-lite-tts');
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        // Retry once on transient error or fall back to flagship TTS if lite hits transient failure
+        if (msg.includes('403') || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+          throw firstErr;
+        }
+        interaction = await synthesizeWithModel('gemini-3.8-flash-tts');
+      }
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(502).json({ error: 'Aucun flux audio généré par le service vocal.' });
+        return;
+      }
+
+      const wavBuffer = Buffer.from(audio.data, 'base64');
+      res.setHeader('Content-Type', audio.mime_type || 'audio/wav');
+      res.setHeader('Content-Length', String(wavBuffer.byteLength));
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(wavBuffer);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erreur de synthèse vocale.';
+      console.error('TTS synthesis error:', message);
+      const status =
+        message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
+          ? 429
+          : message.includes('403') || message.includes('PERMISSION_DENIED') || message.includes('API_KEY')
+            ? 403
+            : 502;
+      res.status(status).json({
+        error:
+          status === 429
+            ? 'Limite temporaire atteinte pour la synthèse vocale. Réessayez dans quelques secondes.'
+            : status === 403
+              ? 'Clé API vocale invalide ou non autorisée. Vérifiez Settings > Secrets.'
+              : 'Impossible de synthétiser la voix off pour le moment. Réessayez dans un instant.',
+      });
+    }
   });
 
   if (process.env.NODE_ENV !== 'production') {

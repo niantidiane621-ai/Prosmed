@@ -53,6 +53,7 @@ interface CandidatePhotoProps {
   radius: string;
   style?: React.CSSProperties;
   exportLayer?: 'underlay' | 'overlay';
+  fadeBottomColor?: string;
 }
 
 const CandidatePhoto: React.FC<CandidatePhotoProps> = ({
@@ -62,6 +63,7 @@ const CandidatePhoto: React.FC<CandidatePhotoProps> = ({
   radius,
   style,
   exportLayer = 'overlay',
+  fadeBottomColor,
 }) => {
   const [imgError, setImgError] = useState(false);
 
@@ -105,7 +107,7 @@ const CandidatePhoto: React.FC<CandidatePhotoProps> = ({
         ...style,
         borderRadius: radius,
         overflow: 'hidden',
-        backgroundColor: '#D6DAE0',
+        backgroundColor: fadeBottomColor || '#D6DAE0',
         position: 'relative',
       }}
     >
@@ -114,6 +116,7 @@ const CandidatePhoto: React.FC<CandidatePhotoProps> = ({
         alt={`Portrait de ${state.candidateName}`}
         data-export-layer={exportLayer}
         data-export-vignette={exportLayer === 'overlay' ? 'true' : undefined}
+        data-export-fade-bottom={fadeBottomColor || undefined}
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}
         style={{
@@ -125,7 +128,7 @@ const CandidatePhoto: React.FC<CandidatePhotoProps> = ({
           transformOrigin: `${state.photoOffsetX}% ${state.photoOffsetY}%`,
           filter: state.photoGrayscale
             ? 'grayscale(100%) contrast(1.08) brightness(1.03)'
-            : 'brightness(1.05) contrast(1.06) saturate(0.92)',
+            : 'brightness(1.05) contrast(1.06) saturate(0.94)',
           display: 'block',
         }}
       />
@@ -138,7 +141,19 @@ const CandidatePhoto: React.FC<CandidatePhotoProps> = ({
             pointerEvents: 'none',
             borderRadius: radius,
             background:
-              'radial-gradient(ellipse 68% 72% at 50% 42%, rgba(255,250,242,0.03) 48%, rgba(42,33,26,0.28) 100%)',
+              'radial-gradient(ellipse 70% 74% at 50% 42%, rgba(255,250,242,0.03) 50%, rgba(28,22,18,0.22) 100%)',
+          }}
+        />
+      )}
+      {fadeBottomColor && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            borderRadius: radius,
+            background: `linear-gradient(to bottom, ${hexToRgba(fadeBottomColor, 0)} 62%, ${hexToRgba(fadeBottomColor, 0.52)} 83%, ${hexToRgba(fadeBottomColor, 0.96)} 100%)`,
           }}
         />
       )}
@@ -407,6 +422,10 @@ interface GalaBackgroundPhotoProps {
   offsetY: number;
   grayscale: boolean;
   darkCanvas: string;
+  mode?: 'dark' | 'light';
+  surfaceColor?: string;
+  align?: 'center' | 'right-hero';
+  featured?: boolean;
 }
 
 const GalaBackgroundPhoto: React.FC<GalaBackgroundPhotoProps> = ({
@@ -416,6 +435,10 @@ const GalaBackgroundPhoto: React.FC<GalaBackgroundPhotoProps> = ({
   offsetY,
   grayscale,
   darkCanvas,
+  mode = 'dark',
+  surfaceColor = '#FBF9F4',
+  align = 'center',
+  featured = false,
 }) => {
   const [imgError, setImgError] = useState(false);
 
@@ -425,17 +448,37 @@ const GalaBackgroundPhoto: React.FC<GalaBackgroundPhotoProps> = ({
 
   if (!src || imgError) return null;
 
+  const isLight = mode === 'light';
+  const effectiveBlur = featured ? 0 : blur;
   const filterParts: string[] = [];
   if (grayscale) filterParts.push('grayscale(100%)');
-  if (blur > 0) filterParts.push(`blur(${blur}px)`);
-  filterParts.push('contrast(1.06)', 'brightness(0.92)');
+  if (effectiveBlur > 0) filterParts.push(`blur(${effectiveBlur}px)`);
+  filterParts.push(
+    featured ? 'contrast(1.06)' : isLight ? 'contrast(1.04)' : 'contrast(1.05)',
+    featured ? 'brightness(1.02)' : isLight ? 'brightness(1.03)' : 'brightness(1.02)'
+  );
+
+  const scrimBackground = isLight
+    ? featured
+      ? align === 'right-hero'
+        ? `linear-gradient(90deg, ${hexToRgba(surfaceColor, 0.94)} 0%, ${hexToRgba(surfaceColor, 0.68)} 34%, ${hexToRgba(surfaceColor, 0)} 56%, ${hexToRgba(surfaceColor, 0.08)} 100%), linear-gradient(180deg, ${hexToRgba(surfaceColor, 0.56)} 0%, ${hexToRgba(surfaceColor, 0)} 18%, ${hexToRgba(surfaceColor, 0.04)} 64%, ${hexToRgba(surfaceColor, 1)} 100%)`
+        : `linear-gradient(180deg, ${hexToRgba(surfaceColor, 0.6)} 0%, ${hexToRgba(surfaceColor, 0)} 20%, ${hexToRgba(surfaceColor, 0.06)} 62%, ${hexToRgba(surfaceColor, 1)} 100%)`
+      : align === 'right-hero'
+        ? `linear-gradient(90deg, ${hexToRgba(surfaceColor, 0.96)} 0%, ${hexToRgba(surfaceColor, 0.86)} 34%, ${hexToRgba(surfaceColor, 0.24)} 66%, ${hexToRgba(surfaceColor, 0.42)} 100%), linear-gradient(180deg, ${hexToRgba(surfaceColor, 0.72)} 0%, ${hexToRgba(surfaceColor, 0.14)} 26%, ${hexToRgba(surfaceColor, 0.28)} 66%, ${hexToRgba(surfaceColor, 1)} 100%)`
+        : `linear-gradient(180deg, ${hexToRgba(surfaceColor, 0.8)} 0%, ${hexToRgba(surfaceColor, 0.18)} 32%, ${hexToRgba(surfaceColor, 0.34)} 64%, ${hexToRgba(surfaceColor, 1)} 100%), radial-gradient(ellipse 84% 72% at 50% 42%, rgba(255,255,255,0) 28%, ${hexToRgba(surfaceColor, 0.72)} 100%)`
+    : featured
+      ? `linear-gradient(180deg, ${hexToRgba(darkCanvas, 0.54)} 0%, ${hexToRgba(darkCanvas, 0)} 16%, ${hexToRgba(darkCanvas, 0)} 46%, ${hexToRgba(darkCanvas, 0.72)} 68%, ${hexToRgba(darkCanvas, 0.94)} 100%), radial-gradient(ellipse 92% 76% at 50% 34%, rgba(0,0,0,0) 52%, ${hexToRgba(darkCanvas, 0.38)} 100%)`
+      : `linear-gradient(180deg, ${hexToRgba(darkCanvas, 0.66)} 0%, ${hexToRgba(darkCanvas, 0.14)} 28%, ${hexToRgba(darkCanvas, 0.24)} 56%, ${hexToRgba(darkCanvas, 0.84)} 100%), radial-gradient(ellipse 84% 74% at 50% 38%, rgba(0,0,0,0) 30%, ${hexToRgba(darkCanvas, 0.62)} 100%)`;
 
   return (
     <div
       aria-hidden="true"
       style={{
         position: 'absolute',
-        inset: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: isLight ? (featured ? '28%' : '32%') : 0,
         overflow: 'hidden',
         pointerEvents: 'none',
         zIndex: 0,
@@ -453,20 +496,24 @@ const GalaBackgroundPhoto: React.FC<GalaBackgroundPhotoProps> = ({
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          objectPosition: `50% ${offsetY}%`,
-          opacity,
+          objectPosition: isLight && align === 'right-hero' ? `62% ${offsetY}%` : `50% ${offsetY}%`,
+          opacity: isLight
+            ? featured
+              ? Math.min(1, opacity)
+              : Math.min(0.55, opacity * 1.12)
+            : Math.min(1, opacity),
           transform: blur > 0 ? 'scale(1.06)' : 'none',
           transformOrigin: `50% ${offsetY}%`,
           filter: filterParts.join(' '),
           display: 'block',
         }}
       />
-      {/* Soft faded scrim melting the photo seamlessly into the Gala canvas */}
+      {/* Soft faded scrim melting the photo seamlessly into the canvas */}
       <div
         style={{
           position: 'absolute',
           inset: 0,
-          background: `linear-gradient(180deg, ${hexToRgba(darkCanvas, 0.72)} 0%, ${hexToRgba(darkCanvas, 0.24)} 34%, ${hexToRgba(darkCanvas, 0.42)} 68%, ${hexToRgba(darkCanvas, 0.86)} 100%), radial-gradient(ellipse 80% 72% at 50% 42%, rgba(0,0,0,0) 24%, ${hexToRgba(darkCanvas, 0.68)} 100%)`,
+          background: scrimBackground,
           pointerEvents: 'none',
         }}
       />
@@ -545,23 +592,64 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   // ===========================================================================
   if (state.template === 'editorial') {
     const hasSecondary = Boolean(state.showSecondaryPhoto && state.secondaryPhotoUrl);
-    const outerPad = isSquare ? 24 : isStory ? 26 : 28;
+    const hasEditorialBg = Boolean(state.showGalaBgPhoto && state.galaBgPhotoUrl);
+    const edScale = Math.max(0.85, Math.min(1.75, state.galaPhotoScale ?? 1.48));
+    const edExpandT = Math.max(0, Math.min(1, (edScale - 1.0) / 0.75));
+    const edLerp = (a: number, b: number, t: number) => Math.round((a + (b - a) * t) * 10) / 10;
+
+    const outerPad = Math.round(
+      edLerp(isSquare ? 24 : isStory ? 26 : 28, isSquare ? 18 : isStory ? 20 : 22, edExpandT)
+    );
     const frameRadius = getBorderRadiusForShape(state.photoShape);
-    const photoWidth = isSquare ? (hasSecondary ? 168 : 196) : isStory ? (hasSecondary ? 190 : 254) : hasSecondary ? 196 : 224;
-    const photoHeight =
-      state.photoShape === 'circle'
-        ? photoWidth
-        : isSquare
-          ? hasSecondary
-            ? 176
-            : 218
-          : isStory
-            ? hasSecondary
-              ? 206
-              : 298
-            : hasSecondary
-              ? 228
-              : 274;
+    const baseEdW = isSquare
+      ? hasSecondary
+        ? 168
+        : 196
+      : isStory
+        ? hasSecondary
+          ? 200
+          : 260
+        : hasSecondary
+          ? 196
+          : 224;
+    const baseEdH = isSquare
+      ? hasSecondary
+        ? 176
+        : 214
+      : isStory
+        ? hasSecondary
+          ? 216
+          : 302
+        : hasSecondary
+          ? 226
+          : 274;
+    const maxEdW = isSquare
+      ? hasSecondary
+        ? 218
+        : 254
+      : isStory
+        ? hasSecondary
+          ? 274
+          : 332
+        : hasSecondary
+          ? 236
+          : 266;
+    const maxEdH = isSquare
+      ? hasSecondary
+        ? 208
+        : 256
+      : isStory
+        ? hasSecondary
+          ? 288
+          : 360
+        : hasSecondary
+          ? 268
+          : 330;
+    const scaledEdW = Math.min(maxEdW, Math.round(baseEdW * (0.85 + edScale * 0.25)));
+    const scaledEdH = Math.min(maxEdH, Math.round(baseEdH * (0.85 + edScale * 0.25)));
+    const photoWidth =
+      state.photoShape === 'circle' ? Math.min(scaledEdW, scaledEdH) : scaledEdW;
+    const photoHeight = state.photoShape === 'circle' ? photoWidth : scaledEdH;
 
     return (
       <div
@@ -580,26 +668,45 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           boxSizing: 'border-box',
         }}
       >
-        {/* Subtle ceremonial watermark crest filling background depth */}
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            top: '48%',
-            left: '50%',
-            transform: 'translate(-50%, -50%)',
-            opacity: 0.036,
-            pointerEvents: 'none',
-          }}
-        >
-          <ProsmedEmblem
-            logoUrl={state.logoUrl}
-            primaryColor={palette.primary}
-            accentColor={palette.accent}
-            size={isSquare ? 340 : 390}
-            watermark
+        {/* Optional faded second candidate photo blended softly behind the portrait */}
+        {hasEditorialBg && (
+          <GalaBackgroundPhoto
+            src={state.galaBgPhotoUrl}
+            opacity={Math.max(0.08, Math.min(1, state.galaBgOpacity ?? 0.85))}
+            blur={Math.max(0, Math.min(12, state.galaBgBlur ?? 0))}
+            offsetY={Math.max(0, Math.min(100, state.galaBgOffsetY ?? 22))}
+            grayscale={Boolean(state.galaBgGrayscale || state.photoGrayscale)}
+            darkCanvas={palette.darkCanvas}
+            mode="light"
+            surfaceColor={palette.surface}
+            align={isStory ? 'center' : 'right-hero'}
+            featured={state.showForegroundPhoto === false}
           />
-        </div>
+        )}
+
+        {/* Subtle ceremonial watermark crest filling background depth */}
+        {!(hasEditorialBg && state.showForegroundPhoto === false) && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: '48%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              opacity: hasEditorialBg ? 0.022 : 0.036,
+              pointerEvents: 'none',
+              zIndex: 1,
+            }}
+          >
+            <ProsmedEmblem
+              logoUrl={state.logoUrl}
+              primaryColor={palette.primary}
+              accentColor={palette.accent}
+              size={isSquare ? 340 : 390}
+              watermark
+            />
+          </div>
+        )}
 
         {/* Crisp outer museum hairline frame */}
         <div
@@ -608,6 +715,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             inset: 12,
             border: `1px solid ${hexToRgba(palette.primary, 0.2)}`,
             pointerEvents: 'none',
+            zIndex: 1,
           }}
         />
         <div
@@ -616,6 +724,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             inset: 16,
             border: `1px solid ${hexToRgba(palette.accent, 0.24)}`,
             pointerEvents: 'none',
+            zIndex: 1,
           }}
         />
         {/* Subtle top accent bar */}
@@ -627,6 +736,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             right: 0,
             height: 6,
             backgroundColor: palette.primary,
+            zIndex: 2,
           }}
         />
         <div
@@ -637,18 +747,21 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
             right: 0,
             height: 2,
             backgroundColor: palette.accent,
+            zIndex: 2,
           }}
         />
 
         {/* Masthead Header */}
         <div
           style={{
+            position: 'relative',
+            zIndex: 2,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            paddingBottom: 10,
+            paddingBottom: Math.round(edLerp(10, 7, edExpandT)),
             borderBottom: `1px solid ${hexToRgba(palette.primary, 0.2)}`,
-            marginBottom: isStory ? 14 : isSquare ? 12 : 16,
+            marginBottom: Math.round(edLerp(isStory ? 14 : isSquare ? 12 : 16, isStory ? 8 : 10, edExpandT)),
             flexShrink: 0,
           }}
         >
@@ -723,6 +836,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         {isStory ? (
           <div
             style={{
+              position: 'relative',
+              zIndex: 2,
               flex: 1,
               minHeight: 0,
               overflow: 'hidden',
@@ -730,14 +845,14 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: 10,
+              gap: Math.round(edLerp(10, 6, edExpandT)),
             }}
           >
             <div style={{ textAlign: 'center', width: '100%' }}>
               <h1
                 style={{
                   fontFamily: font.displayFamily,
-                  fontSize: 44,
+                  fontSize: edLerp(44, 38, edExpandT),
                   fontWeight: 700,
                   lineHeight: 1.0,
                   color: palette.primary,
@@ -751,11 +866,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               <div
                 style={{
                   display: 'inline-block',
-                  marginTop: 7,
+                  marginTop: 6,
                   padding: '4px 14px',
                   backgroundColor: palette.primary,
                   color: '#F5F1E8',
-                  fontSize: 11.2,
+                  fontSize: 11,
                   fontWeight: 700,
                   letterSpacing: '0.09em',
                   textTransform: 'uppercase',
@@ -766,24 +881,46 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               </div>
             </div>
 
-            <div style={{ position: 'relative', padding: 6, flexShrink: 0 }}>
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  border: `1.5px solid ${palette.accent}`,
-                  borderRadius: frameRadius,
-                  pointerEvents: 'none',
-                }}
-              />
-              <CandidatePhoto
-                state={state}
-                primaryColor={palette.primary}
-                accentColor={palette.accent}
-                radius={frameRadius}
-                style={{ width: photoWidth, height: photoHeight }}
-              />
-            </div>
+            {state.showForegroundPhoto !== false ? (
+              <div style={{ position: 'relative', padding: 4, flexShrink: 0 }}>
+                {/* Warm soft atmospheric aura fusing the enlarged portrait */}
+                <div
+                  aria-hidden="true"
+                  style={{
+                    position: 'absolute',
+                    inset: -14,
+                    background: `radial-gradient(ellipse 68% 64% at 50% 44%, ${hexToRgba(palette.accent, 0.22)} 0%, ${hexToRgba(palette.accent, 0)} 74%)`,
+                    pointerEvents: 'none',
+                  }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    borderTop: `1.2px solid ${hexToRgba(palette.accent, 0.72)}`,
+                    borderLeft: `1.2px solid ${hexToRgba(palette.accent, 0.52)}`,
+                    borderRight: `1.2px solid ${hexToRgba(palette.accent, 0.52)}`,
+                    borderBottom:
+                      state.photoShape === 'circle'
+                        ? `1.2px solid ${hexToRgba(palette.accent, 0.45)}`
+                        : 'none',
+                    borderRadius: frameRadius,
+                    boxShadow: `0 16px 34px -14px ${hexToRgba(palette.primary, 0.24)}`,
+                    pointerEvents: 'none',
+                  }}
+                />
+                <CandidatePhoto
+                  state={state}
+                  primaryColor={palette.primary}
+                  accentColor={palette.accent}
+                  radius={frameRadius}
+                  fadeBottomColor={palette.surface}
+                  style={{ width: photoWidth, height: photoHeight }}
+                />
+              </div>
+            ) : (
+              <div aria-hidden="true" style={{ flex: 1, minHeight: 240, width: '100%' }} />
+            )}
 
             <div style={{ textAlign: 'center', maxWidth: 430 }}>
               <p
@@ -879,25 +1016,27 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         ) : (
           <div
             style={{
+              position: 'relative',
+              zIndex: 2,
               flex: 1,
               minHeight: 0,
               overflow: 'hidden',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
-              gap: isSquare ? 8 : 11,
+              gap: Math.round(edLerp(isSquare ? 8 : 11, isSquare ? 6 : 7, edExpandT)),
             }}
           >
             {/* Upper 2-Column Editorial Split */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: `1fr ${photoWidth + 14}px`,
-                gap: isSquare ? 18 : 22,
+                gridTemplateColumns: `1fr ${photoWidth + 10}px`,
+                gap: Math.round(edLerp(isSquare ? 18 : 20, isSquare ? 12 : 14, edExpandT)),
                 alignItems: 'center',
               }}
             >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: isSquare ? 8 : 11, minWidth: 0 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: isSquare ? 8 : 10, minWidth: 0 }}>
                 <div>
                   <div
                     style={{
@@ -915,7 +1054,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
                   <h1
                     style={{
                       fontFamily: font.displayFamily,
-                      fontSize: isSquare ? 42 : 50,
+                      fontSize: edLerp(isSquare ? 42 : 48, isSquare ? 37 : 43, edExpandT),
                       fontWeight: 700,
                       lineHeight: 0.99,
                       color: palette.primary,
@@ -928,12 +1067,12 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
                   </h1>
                   <div
                     style={{
-                      marginTop: 10,
+                      marginTop: 9,
                       padding: isSquare ? '5px 10px' : '6px 12px',
                       backgroundColor: palette.primary,
                       color: '#F5F1E8',
                       display: 'inline-block',
-                      fontSize: isSquare ? 10.6 : 11.6,
+                      fontSize: isSquare ? 10.2 : 11.2,
                       fontWeight: 700,
                       letterSpacing: '0.08em',
                       textTransform: 'uppercase',
@@ -951,7 +1090,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
                     style={{
                       fontFamily: font.displayFamily,
                       fontStyle: 'italic',
-                      fontSize: isSquare ? 16.5 : 18.5,
+                      fontSize: edLerp(isSquare ? 16.5 : 18.2, isSquare ? 15 : 16.5, edExpandT),
                       fontWeight: 600,
                       lineHeight: 1.22,
                       color: palette.primary,
@@ -963,10 +1102,10 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
                   </p>
                   <p
                     style={{
-                      fontSize: isSquare ? 10 : 10.6,
-                      lineHeight: 1.4,
+                      fontSize: isSquare ? 9.8 : 10.4,
+                      lineHeight: 1.38,
                       color: palette.muted,
-                      margin: '6px 0 0 0',
+                      margin: '5px 0 0 0',
                       display: '-webkit-box',
                       WebkitLineClamp: isSquare ? 2 : 3,
                       WebkitBoxOrient: 'vertical',
@@ -978,31 +1117,58 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
                 </div>
               </div>
 
-              {/* Framed Portrait with Architectural Double Border */}
-              <div
-                style={{
-                  position: 'relative',
-                  padding: 7,
-                  justifySelf: 'end',
-                }}
-              >
+              {/* Harmoniously Fused Enlarged Portrait (or open showcase window for background photo) */}
+              {state.showForegroundPhoto !== false ? (
                 <div
                   style={{
-                    position: 'absolute',
-                    inset: 0,
-                    border: `1.5px solid ${palette.accent}`,
-                    borderRadius: frameRadius,
-                    pointerEvents: 'none',
+                    position: 'relative',
+                    padding: 4,
+                    justifySelf: 'end',
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      position: 'absolute',
+                      inset: -14,
+                      background: `radial-gradient(ellipse 68% 64% at 50% 44%, ${hexToRgba(palette.accent, 0.24)} 0%, ${hexToRgba(palette.accent, 0)} 74%)`,
+                      pointerEvents: 'none',
+                    }}
+                  />
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      borderTop: `1.2px solid ${hexToRgba(palette.accent, 0.72)}`,
+                      borderLeft: `1.2px solid ${hexToRgba(palette.accent, 0.5)}`,
+                      borderRight: `1.2px solid ${hexToRgba(palette.accent, 0.5)}`,
+                      borderBottom:
+                        state.photoShape === 'circle'
+                          ? `1.2px solid ${hexToRgba(palette.accent, 0.45)}`
+                          : 'none',
+                      borderRadius: frameRadius,
+                      boxShadow: `0 18px 36px -14px ${hexToRgba(palette.primary, 0.22)}`,
+                      pointerEvents: 'none',
+                    }}
+                  />
+                  <CandidatePhoto
+                    state={state}
+                    primaryColor={palette.primary}
+                    accentColor={palette.accent}
+                    radius={frameRadius}
+                    fadeBottomColor={palette.surface}
+                    style={{ width: photoWidth, height: photoHeight }}
+                  />
+                </div>
+              ) : (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    width: photoWidth,
+                    minHeight: isSquare ? 215 : 285,
                   }}
                 />
-                <CandidatePhoto
-                  state={state}
-                  primaryColor={palette.primary}
-                  accentColor={palette.accent}
-                  radius={frameRadius}
-                  style={{ width: photoWidth, height: photoHeight }}
-                />
-              </div>
+              )}
             </div>
 
             {/* Poetic Couplet Band filling middle canvas */}
@@ -1101,7 +1267,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
 
         {/* Diplomatic Field Proof Strip (Authorities photo) */}
         {hasSecondary && (
-          <div style={{ marginTop: isStory ? 8 : 10, flexShrink: 0 }}>
+          <div style={{ position: 'relative', zIndex: 2, marginTop: isStory ? 8 : 10, flexShrink: 0 }}>
             <SecondaryPhotoStrip
               src={state.secondaryPhotoUrl}
               caption={state.secondaryPhotoCaption}
@@ -1121,6 +1287,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         {/* Bottom Architectural Footer with Scannable QR Code */}
         <div
           style={{
+            position: 'relative',
+            zIndex: 2,
             marginTop: isStory ? 10 : 12,
             backgroundColor: palette.primary,
             color: '#F8F6F1',
@@ -1229,7 +1397,18 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           }}
         >
           <CandidatePhoto
-            state={state}
+            state={
+              state.showForegroundPhoto === false && state.showGalaBgPhoto && state.galaBgPhotoUrl
+                ? {
+                    ...state,
+                    photoUrl: state.galaBgPhotoUrl,
+                    photoScale: 1.05,
+                    photoOffsetX: 50,
+                    photoOffsetY: state.galaBgOffsetY ?? 22,
+                    photoGrayscale: Boolean(state.galaBgGrayscale || state.photoGrayscale),
+                  }
+                : state
+            }
             primaryColor={palette.primary}
             accentColor={palette.accent}
             radius="0px"
@@ -1576,73 +1755,73 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
   // ===========================================================================
   const hasGalaSecondary = Boolean(state.showSecondaryPhoto && state.secondaryPhotoUrl);
   const hasGalaBg = Boolean(state.showGalaBgPhoto && state.galaBgPhotoUrl);
-  const galaScale = Math.max(0.85, Math.min(1.65, state.galaPhotoScale ?? 1.15));
-  const expandT = Math.max(0, Math.min(1, (galaScale - 1.0) / 0.65));
+  const galaScale = Math.max(0.85, Math.min(1.75, state.galaPhotoScale ?? 1.48));
+  const expandT = Math.max(0, Math.min(1, (galaScale - 1.0) / 0.75));
   const lerp = (a: number, b: number, t: number) => Math.round((a + (b - a) * t) * 10) / 10;
 
   const galaPad = isSquare
-    ? Math.round(lerp(hasGalaSecondary ? 24 : 30, hasGalaSecondary ? 16 : 20, expandT))
+    ? Math.round(lerp(hasGalaSecondary ? 22 : 28, hasGalaSecondary ? 15 : 18, expandT))
     : isStory
-      ? Math.round(lerp(hasGalaSecondary ? 26 : 32, hasGalaSecondary ? 18 : 22, expandT))
-      : Math.round(lerp(hasGalaSecondary ? 28 : 36, hasGalaSecondary ? 18 : 20, expandT));
+      ? Math.round(lerp(hasGalaSecondary ? 24 : 30, hasGalaSecondary ? 16 : 20, expandT))
+      : Math.round(lerp(hasGalaSecondary ? 24 : 30, hasGalaSecondary ? 16 : 18, expandT));
 
   const galaShape = getBorderRadiusForShape(state.photoShape, true);
   const baseGalaW = isSquare
     ? hasGalaSecondary
-      ? 122
-      : 168
+      ? 152
+      : 196
     : isStory
       ? hasGalaSecondary
-        ? 188
-        : 244
+        ? 222
+        : 272
       : hasGalaSecondary
-        ? 158
-        : 210;
+        ? 196
+        : 248;
   const baseGalaH = isSquare
     ? hasGalaSecondary
-      ? 126
-      : 182
+      ? 154
+      : 206
     : isStory
       ? hasGalaSecondary
-        ? 202
-        : 282
+        ? 240
+        : 308
       : hasGalaSecondary
-        ? 164
-        : 238;
+        ? 208
+        : 276;
   const maxGalaW = isSquare
     ? hasGalaSecondary
-      ? 214
-      : 272
+      ? 256
+      : 324
     : isStory
       ? hasGalaSecondary
-        ? 312
-        : 376
+        ? 354
+        : 418
       : hasGalaSecondary
-        ? 286
-        : 346;
+        ? 336
+        : 414;
   const maxGalaH = isSquare
     ? hasGalaSecondary
-      ? 200
-      : 258
+      ? 214
+      : 278
     : isStory
       ? hasGalaSecondary
-        ? 326
-        : 412
+        ? 352
+        : 438
       : hasGalaSecondary
-        ? 282
-        : 368;
+        ? 308
+        : 396;
 
   const scaledGalaW = Math.min(maxGalaW, Math.round(baseGalaW * galaScale));
   const scaledGalaH = Math.min(maxGalaH, Math.round(baseGalaH * galaScale));
   const galaPhotoSize = state.photoShape === 'circle' ? Math.min(scaledGalaW, scaledGalaH) : scaledGalaW;
   const galaPhotoHeight = state.photoShape === 'circle' ? galaPhotoSize : scaledGalaH;
 
-  const galaEmblemSize = Math.round(lerp(isSquare ? 56 : 64, isSquare ? 40 : 46, expandT));
-  const galaNameSize = lerp(isSquare ? 38 : isStory ? 44 : 45, isSquare ? 30 : isStory ? 35 : 35, expandT);
-  const galaSloganSize = lerp(isSquare ? 15.2 : 17.2, isSquare ? 13.5 : 14.8, expandT);
-  const galaPillarPadY = Math.round(lerp(isSquare ? 7 : isStory ? 6 : 9, isSquare ? 5 : 5, expandT));
-  const galaSecondaryThumbH = Math.round(lerp(isSquare ? 48 : 54, isSquare ? 38 : 42, expandT));
-  const galaQrSize = Math.round(lerp(isSquare ? 62 : 72, isSquare ? 54 : 60, expandT));
+  const galaEmblemSize = Math.round(lerp(isSquare ? 54 : 60, isSquare ? 38 : 44, expandT));
+  const galaNameSize = lerp(isSquare ? 38 : isStory ? 44 : 45, isSquare ? 30 : isStory ? 35 : 34, expandT);
+  const galaSloganSize = lerp(isSquare ? 15.2 : 17.2, isSquare ? 13.4 : 14.5, expandT);
+  const galaPillarPadY = Math.round(lerp(isSquare ? 7 : isStory ? 6 : 8, isSquare ? 5 : 5, expandT));
+  const galaSecondaryThumbH = Math.round(lerp(isSquare ? 46 : 52, isSquare ? 36 : 40, expandT));
+  const galaQrSize = Math.round(lerp(isSquare ? 62 : 70, isSquare ? 54 : 58, expandT));
 
   return (
     <div
@@ -1663,40 +1842,44 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         boxSizing: 'border-box',
       }}
     >
-      {/* Optional faded background photo blended into the Gala canvas */}
+      {/* Faded second photo of candidate blended harmoniously behind the portrait */}
       {hasGalaBg && (
         <GalaBackgroundPhoto
           src={state.galaBgPhotoUrl}
-          opacity={Math.max(0.05, Math.min(0.7, state.galaBgOpacity ?? 0.3))}
-          blur={Math.max(0, Math.min(12, state.galaBgBlur ?? 1.5))}
-          offsetY={Math.max(0, Math.min(100, state.galaBgOffsetY ?? 35))}
+          opacity={Math.max(0.08, Math.min(1, state.galaBgOpacity ?? 0.85))}
+          blur={Math.max(0, Math.min(12, state.galaBgBlur ?? 0))}
+          offsetY={Math.max(0, Math.min(100, state.galaBgOffsetY ?? 22))}
           grayscale={Boolean(state.galaBgGrayscale || state.photoGrayscale)}
           darkCanvas={palette.darkCanvas}
+          mode="dark"
+          featured={state.showForegroundPhoto === false}
         />
       )}
 
       {/* Subtle oversized seal watermark for deep ceremonial texture */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          top: '44%',
-          left: '50%',
-          transform: 'translate(-50%, -50%)',
-          opacity: hasGalaBg ? 0.028 : 0.055,
-          pointerEvents: 'none',
-          zIndex: 1,
-        }}
-      >
-        <ProsmedEmblem
-          logoUrl={state.logoUrl}
-          primaryColor={palette.primary}
-          accentColor={palette.accent}
-          size={isSquare ? 360 : 410}
-          inverted
-          watermark
-        />
-      </div>
+      {!(hasGalaBg && state.showForegroundPhoto === false) && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: '44%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            opacity: hasGalaBg ? 0.024 : 0.055,
+            pointerEvents: 'none',
+            zIndex: 1,
+          }}
+        >
+          <ProsmedEmblem
+            logoUrl={state.logoUrl}
+            primaryColor={palette.primary}
+            accentColor={palette.accent}
+            size={isSquare ? 360 : 410}
+            inverted
+            watermark
+          />
+        </div>
+      )}
 
       {/* Subtle architectural concentric hairline framing */}
       <div
@@ -1727,7 +1910,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          gap: Math.round(lerp(6, 3, expandT)),
+          gap: Math.round(lerp(5, 3, expandT)),
           textAlign: 'center',
           flexShrink: 0,
         }}
@@ -1747,7 +1930,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           style={{
             fontFamily: font.displayFamily,
             fontStyle: 'italic',
-            fontSize: lerp(isSquare ? 11.8 : 13, isSquare ? 10.6 : 11.4, expandT),
+            fontSize: lerp(isSquare ? 11.6 : 12.8, isSquare ? 10.4 : 11.2, expandT),
             fontWeight: 500,
             color: palette.accent,
             letterSpacing: '0.03em',
@@ -1757,7 +1940,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
         </div>
       </div>
 
-      {/* Sculptural Portrait & Monumental Identity */}
+      {/* Harmoniously Fused Enlarged Portrait & Monumental Identity */}
       <div
         style={{
           position: 'relative',
@@ -1768,45 +1951,73 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          justifyContent: 'center',
-          gap: Math.round(lerp(isSquare ? 8 : 10, 5, expandT)),
+          justifyContent: state.showForegroundPhoto === false ? 'flex-end' : 'center',
+          gap: Math.round(lerp(isSquare ? 6 : 7, 3, expandT)),
           textAlign: 'center',
           width: '100%',
-          marginTop: Math.round(lerp(isSquare ? 4 : 6, 3, expandT)),
-          marginBottom: Math.round(lerp(isSquare ? 4 : 6, 3, expandT)),
+          marginTop: Math.round(lerp(4, 2, expandT)),
+          marginBottom: Math.round(lerp(4, 2, expandT)),
+          paddingBottom: state.showForegroundPhoto === false ? 4 : 0,
         }}
       >
-        <div style={{ position: 'relative', padding: Math.round(lerp(7, 5, expandT)), flexShrink: 0 }}>
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              border: `1.5px solid ${palette.accent}`,
-              borderRadius: galaShape,
-              pointerEvents: 'none',
-            }}
-          />
-          <CandidatePhoto
-            state={state}
-            primaryColor={palette.primary}
-            accentColor={palette.accent}
-            radius={galaShape}
-            style={{ width: galaPhotoSize, height: galaPhotoHeight }}
-          />
-        </div>
+        {state.showForegroundPhoto !== false && (
+          <div style={{ position: 'relative', padding: Math.round(lerp(5, 3, expandT)), flexShrink: 0 }}>
+            {/* Warm champagne atmospheric halo behind the enlarged portrait */}
+            <div
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                inset: -18,
+                background: `radial-gradient(ellipse 68% 64% at 50% 44%, ${hexToRgba(palette.accent, 0.28)} 0%, ${hexToRgba(palette.accent, 0)} 74%)`,
+                pointerEvents: 'none',
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                borderTop: `1.2px solid ${hexToRgba(palette.accent, 0.78)}`,
+                borderLeft: `1.2px solid ${hexToRgba(palette.accent, 0.56)}`,
+                borderRight: `1.2px solid ${hexToRgba(palette.accent, 0.56)}`,
+                borderBottom:
+                  state.photoShape === 'circle'
+                    ? `1.2px solid ${hexToRgba(palette.accent, 0.48)}`
+                    : 'none',
+                borderRadius: galaShape,
+                boxShadow: '0 22px 46px -14px rgba(0, 0, 0, 0.58)',
+                pointerEvents: 'none',
+              }}
+            />
+            <CandidatePhoto
+              state={state}
+              primaryColor={palette.primary}
+              accentColor={palette.accent}
+              radius={galaShape}
+              fadeBottomColor={palette.darkCanvas}
+              style={{ width: galaPhotoSize, height: galaPhotoHeight }}
+            />
+          </div>
+        )}
 
         <div style={{ maxWidth: 480, minHeight: 0 }}>
           <h1
             style={{
               fontFamily: font.displayFamily,
-              fontSize: galaNameSize,
+              fontSize:
+                state.showForegroundPhoto === false
+                  ? isSquare
+                    ? 38
+                    : isStory
+                      ? 44
+                      : 44
+                  : galaNameSize,
               fontWeight: 700,
               lineHeight: 1.0,
               color: '#FFFFFF',
               margin: 0,
               letterSpacing: '-0.01em',
               textWrap: 'balance',
-              textShadow: hasGalaBg ? '0 2px 14px rgba(0, 0, 0, 0.45)' : undefined,
+              textShadow: hasGalaBg ? '0 2px 18px rgba(0, 0, 0, 0.65)' : undefined,
             }}
           >
             {state.candidateName}
@@ -1814,11 +2025,11 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           <div
             style={{
               display: 'inline-block',
-              marginTop: Math.round(lerp(7, 5, expandT)),
+              marginTop: Math.round(lerp(6, 4, expandT)),
               padding: `${Math.round(lerp(4, 3, expandT))}px 14px`,
               borderTop: `1px solid ${palette.accent}`,
               borderBottom: `1px solid ${palette.accent}`,
-              fontSize: lerp(isSquare ? 10.4 : 11.4, isSquare ? 9.4 : 10.2, expandT),
+              fontSize: lerp(isSquare ? 10.2 : 11.2, isSquare ? 9.2 : 10, expandT),
               fontWeight: 700,
               letterSpacing: '0.13em',
               textTransform: 'uppercase',
@@ -1834,7 +2045,7 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
               fontSize: galaSloganSize,
               lineHeight: 1.2,
               color: 'rgba(245, 241, 232, 0.94)',
-              margin: `${Math.round(lerp(6, 4, expandT))}px auto 0`,
+              margin: `${Math.round(lerp(5, 3, expandT))}px auto 0`,
               maxWidth: 420,
               textWrap: 'balance',
               textShadow: hasGalaBg ? '0 1px 10px rgba(0, 0, 0, 0.45)' : undefined,
@@ -1849,8 +2060,8 @@ export const PosterCanvas: React.FC<PosterCanvasProps> = ({
           textColor="#F5F1E8"
           accentColor={palette.accent}
           bgColor={hasGalaBg ? hexToRgba(palette.darkCanvas, 0.52) : hexToRgba('#FFFFFF', 0.05)}
-          fontSize={lerp(isSquare ? 10.8 : isStory ? 11.2 : 11.6, isSquare ? 9.8 : 10.2, expandT)}
-          paddingY={Math.round(lerp(isSquare ? 5 : 7, 4, expandT))}
+          fontSize={lerp(isSquare ? 10.6 : isStory ? 11 : 11.4, isSquare ? 9.6 : 10, expandT)}
+          paddingY={Math.round(lerp(isSquare ? 5 : 6, 4, expandT))}
         />
       </div>
 

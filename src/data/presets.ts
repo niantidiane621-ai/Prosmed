@@ -2,6 +2,7 @@ import type {
   CampaignState,
   FontPairing,
   JourneySlide,
+  OpeningSlide,
   PaletteConfig,
   PosterFormat,
 } from '../types/campaign';
@@ -9,14 +10,15 @@ import type {
 export const DEFAULT_PORTRAIT_URL = '/assets/aistudio/IMG_5823_1364bac3.jpeg';
 export const DEFAULT_AUTHORITIES_PHOTO_URL = '/assets/aistudio/IMG_1384_4492de16.jpeg';
 export const FACULTY_COURTYARD_URL = '/assets/fmpos_facade.png';
+export const DEFAULT_GALA_BG_PHOTO_URL = '/assets/aistudio/IMG_1098_nettete_hd.jpg';
 
 export const GALA_BG_PRESETS: { id: string; label: string; url: string }[] = [
-  { id: 'fmpos', label: 'Façade FMPOS', url: FACULTY_COURTYARD_URL },
-  { id: 'authorities', label: 'Autorités', url: DEFAULT_AUTHORITIES_PHOTO_URL },
-  { id: 'galien', label: 'Forum Galien', url: '/assets/aistudio/IMG_1098_bb0cb9f6.jpeg' },
+  { id: 'galien', label: 'Forum Galien', url: '/assets/aistudio/IMG_1098_nettete_hd.jpg' },
+  { id: 'portfolio', label: 'Dossiers en main', url: '/assets/aistudio/264A0192_dde74526.jpeg' },
   { id: 'wic', label: 'Forum WIC', url: '/assets/aistudio/IMG_1558_7896aa4a.jpeg' },
-  { id: 'children', label: 'Solidarité', url: '/assets/aistudio/IMG_1405_c4810c59.jpeg' },
+  { id: 'authorities', label: 'Autorités', url: DEFAULT_AUTHORITIES_PHOTO_URL },
   { id: 'horizon', label: 'Horizon', url: '/assets/aistudio/IMG_6196_3da5876b.jpeg' },
+  { id: 'fmpos', label: 'Façade FMPOS', url: FACULTY_COURTYARD_URL },
 ];
 
 export const TOP_CAMPAIGN_MOTTO = 'La plus belle page de notre promo';
@@ -70,13 +72,38 @@ export function isUnreachableQrUrl(url: string): boolean {
   }
 }
 
+export function ensureInteractiveProgrammeUrl(raw: string): string {
+  const normalized = normalizeQrUrl(raw);
+  if (!normalized) return '';
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return normalized;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const isRootOrPdfOrHashProgramme =
+      cleanPath === '' ||
+      cleanPath === '/index.html' ||
+      cleanPath.endsWith('/programme-prosmed.pdf') ||
+      cleanPath.endsWith('/programme') ||
+      parsed.hash.toLowerCase() === '#programme';
+
+    if (isRootOrPdfOrHashProgramme) {
+      return `${parsed.origin}/programme`;
+    }
+    return normalized;
+  } catch {
+    return normalized;
+  }
+}
+
 export function buildVercelProgrammeUrl(
   rawInput: string,
   target: 'programme' | 'pdf' = 'programme'
 ): string {
   const cleaned = (rawInput || '').trim();
   if (!cleaned) return '';
-  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/#programme';
+  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/programme';
   // Extract subdomain / host cleanly whether user typed "mon-site", "mon-site.vercel.app", or full URL
   let host = cleaned
     .replace(/^https?:\/\//i, '')
@@ -98,26 +125,22 @@ export function getSafeProgrammeFallbackUrl(): string {
       ? (import.meta.env?.VITE_PUBLIC_SITE_URL as string | undefined)?.trim()
       : undefined;
   if (configuredPublic) {
-    const normalized = normalizeQrUrl(configuredPublic).replace(/\/+$/, '');
-    if (normalized) {
-      return normalized.includes('#') || normalized.endsWith('.pdf')
-        ? normalized
-        : `${normalized}/#programme`;
-    }
+    const interactive = ensureInteractiveProgrammeUrl(configuredPublic);
+    if (interactive) return interactive;
   }
   if (typeof window !== 'undefined' && window.location.origin) {
-    return `${window.location.origin}/#programme`;
+    return `${window.location.origin}/programme`;
   }
-  return '/#programme';
+  return '/programme';
 }
 
 export function resolveEffectiveQrUrl(raw: string | undefined): string {
-  const normalized = normalizeQrUrl(raw || '');
-  if (normalized) {
+  const interactive = ensureInteractiveProgrammeUrl(raw || '');
+  if (interactive) {
     try {
-      const parsed = new URL(normalized);
+      const parsed = new URL(interactive);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return normalized;
+        return interactive;
       }
     } catch {
       // fall through to safe fallback
@@ -128,17 +151,17 @@ export function resolveEffectiveQrUrl(raw: string | undefined): string {
 
 export function deriveSharedProgrammeUrl(): string {
   if (typeof window === 'undefined' || !window.location.origin) {
-    return '/#programme';
+    return '/programme';
   }
   try {
     const url = new URL(window.location.origin);
     if (url.hostname.startsWith('ais-dev-')) {
       url.hostname = url.hostname.replace(/^ais-dev-/, 'ais-pre-');
-      return `${url.origin}/#programme`;
+      return `${url.origin}/programme`;
     }
-    return `${url.origin}/#programme`;
+    return `${url.origin}/programme`;
   } catch {
-    return `${window.location.origin}/#programme`;
+    return `${window.location.origin}/programme`;
   }
 }
 
@@ -285,6 +308,77 @@ export const GRATITUDE_LINES: string[] = [
   'La plus belle des promotions que cette faculté n’enfantera.',
 ];
 
+export const OPENING_106_VIDEO_URL = '/assets/aistudio/-5179985836776711590_3a949951.mp4';
+export const OPENING_106_AUDIO_URL = '/assets/aistudio/opening_106_live_audio.mp3';
+export const OPENING_106_POSTER_URL = '/assets/aistudio/opening_106_video_poster.jpg';
+export const OPENING_106_VIDEO_CLIP_SEC = 10.8;
+
+export const OPENING_106_SLIDES: OpeningSlide[] = [
+  {
+    id: 'o-106-balloons',
+    src: '/assets/aistudio/IMG_9601_1de30ed9.jpeg',
+    badge: 'PROMOTION 106',
+    caption: 'Une famille unie, fière et rayonnante.',
+    offsetX: 50,
+    offsetY: 46,
+    zoom: 1.05,
+  },
+  {
+    id: 'o-106-welcome',
+    src: '/assets/aistudio/IMG_9600_ee4b3488.jpeg',
+    badge: 'BIENVENUE · 106',
+    caption: 'Des débuts partagés sous le signe de la fraternité.',
+    offsetX: 50,
+    offsetY: 44,
+    zoom: 1.06,
+  },
+  {
+    id: 'o-106-palms',
+    src: '/assets/aistudio/IMG_9606_f6a4a1d2.jpeg',
+    badge: 'ESPRIT DE PROMO',
+    caption: 'Des sourires qui portent toute notre faculté.',
+    offsetX: 50,
+    offsetY: 50,
+    zoom: 1.06,
+  },
+  {
+    id: 'o-106-lawn',
+    src: '/assets/aistudio/IMG_9605_27e6c757.jpeg',
+    badge: 'COHÉSION',
+    caption: 'Unis par le même rêve et la même vocation.',
+    offsetX: 50,
+    offsetY: 48,
+    zoom: 1.06,
+  },
+  {
+    id: 'o-106-circle',
+    src: '/assets/aistudio/IMG_9602_f3ebecd6.jpeg',
+    badge: 'FRATERNITÉ',
+    caption: 'Des moments vrais, simples et inoubliables.',
+    offsetX: 50,
+    offsetY: 45,
+    zoom: 1.06,
+  },
+  {
+    id: 'o-106-steps-1',
+    src: '/assets/aistudio/IMG_9599_ecb3c69c.jpeg',
+    badge: 'ÉLÉGANCE & JOIE',
+    caption: 'L’énergie lumineuse de la plus belle des promotions.',
+    offsetX: 50,
+    offsetY: 44,
+    zoom: 1.06,
+  },
+  {
+    id: 'o-106-steps-2',
+    src: '/assets/aistudio/IMG_9604_d84a9d5d.jpeg',
+    badge: 'ENSEMBLE',
+    caption: 'Un seul cœur qui bat pour la 106.',
+    offsetX: 50,
+    offsetY: 44,
+    zoom: 1.06,
+  },
+];
+
 export const JOURNEY_SLIDES: JourneySlide[] = [
   {
     id: 'j-authorities',
@@ -311,7 +405,7 @@ export const JOURNEY_SLIDES: JourneySlide[] = [
   },
   {
     id: 'j-galien-panel',
-    src: '/assets/aistudio/IMG_1098_bb0cb9f6.jpeg',
+    src: '/assets/aistudio/IMG_1098_nettete_hd.jpg',
     chapter: 'Représentation',
     title: 'Forum Galien · 8e édition',
     story: 'Assis à la table des échanges sur la souveraineté sanitaire, pour apprendre à négocier.',
@@ -375,39 +469,6 @@ export const JOURNEY_SLIDES: JourneySlide[] = [
     offsetY: 28,
     zoom: 1.06,
   },
-  {
-    id: 'j-atrium',
-    src: '/assets/aistudio/IMG_1297_b8466c82.jpeg',
-    chapter: 'Recul',
-    title: 'Une étape, une leçon',
-    story: 'Entre deux rencontres, prendre le temps d’observer, de mûrir et de voir plus loin.',
-    lesson: 'Leçon : la patience et la vision bâtissent les grands mandats.',
-    offsetX: 50,
-    offsetY: 72,
-    zoom: 1.24,
-  },
-  {
-    id: 'j-portfolio',
-    src: '/assets/aistudio/264A0192_dde74526.jpeg',
-    chapter: 'Action',
-    title: 'Dossiers en main',
-    story: 'Sur le terrain, chaque dossier préparé avec rigueur traduit un engagement sincère.',
-    lesson: 'Piste : transformer vos idées en accords concrets et clairs.',
-    offsetX: 50,
-    offsetY: 28,
-    zoom: 1.08,
-  },
-  {
-    id: 'j-horizon',
-    src: '/assets/aistudio/IMG_6196_3da5876b.jpeg',
-    chapter: 'Horizon',
-    title: 'Regarder vers demain',
-    story: 'Une aventure qui continue avec vous, guidée par la gratitude et le sens du devoir.',
-    lesson: 'Leçon : tout ce que j’ai appris vous appartient désormais.',
-    offsetX: 80,
-    offsetY: 26,
-    zoom: 1.52,
-  },
 ];
 
 export function resolveActivePalette(state: CampaignState): PaletteConfig {
@@ -457,12 +518,13 @@ export function getInitialCampaignState(): CampaignState {
     showSecondaryPhoto: true,
     secondaryPhotoCaption: 'Échanges & rencontres avec des autorités et partenaires',
     secondaryPhotoOffsetY: 34,
-    galaPhotoScale: 1.15,
-    galaBgPhotoUrl: FACULTY_COURTYARD_URL,
-    showGalaBgPhoto: false,
-    galaBgOpacity: 0.3,
-    galaBgBlur: 1.5,
-    galaBgOffsetY: 35,
+    galaPhotoScale: 1.48,
+    showForegroundPhoto: false,
+    galaBgPhotoUrl: DEFAULT_GALA_BG_PHOTO_URL,
+    showGalaBgPhoto: true,
+    galaBgOpacity: 0.96,
+    galaBgBlur: 0,
+    galaBgOffsetY: 22,
     galaBgGrayscale: false,
     voiceNoteTitle: 'Message vocal à la promotion',
     voiceNoteSubtitle: 'Tous unis pour un PROSMED réussi, quelques mots de Tidiane Niang',
@@ -506,7 +568,7 @@ export function getInitialCampaignState(): CampaignState {
     partnerTargets: [
       'Laboratoires pharmaceutiques : GHPL, West Afric Pharma (WAP), Sanofi, Novartis, Pfizer, Carrefour Médical, Exphar',
       'Chefs de service et professeurs qui nous ont marqués',
-      'Banques et partenaires étudiants',
+      'Banques, Wave, Orange Money, Yas et partenaires étudiants',
       'Auto-écoles partenaires : un permis à bas prix pour tous avant la fin de l’année',
       'Cliniques et réseaux de soins',
       'Nos aînés médecins : transférer les connaissances de toute la promo vers l’illumination de la 106',

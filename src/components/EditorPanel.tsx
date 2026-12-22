@@ -11,7 +11,6 @@ import {
   Square,
   FileDown,
   CloudUpload,
-  AlertTriangle,
   Image as ImageIcon,
   Maximize2,
 } from 'lucide-react';
@@ -26,18 +25,17 @@ import type {
 import {
   COLOR_PALETTES,
   DEFAULT_AUTHORITIES_PHOTO_URL,
+  DEFAULT_GALA_BG_PHOTO_URL,
   DEFAULT_PORTRAIT_URL,
-  FACULTY_COURTYARD_URL,
   FONT_PAIRINGS,
   FORMAT_DIMENSIONS,
   GALA_BG_PRESETS,
   SLOGAN_PRESETS,
-  buildVercelProgrammeUrl,
-  isUnreachableQrUrl,
-  normalizeQrUrl,
+  ensureInteractiveProgrammeUrl,
   resolveActivePalette,
 } from '../data/presets';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
+import { startMicRecording, type ActiveMicSession } from '../utils/micRecorder';
 
 interface EditorPanelProps {
   state: CampaignState;
@@ -49,7 +47,6 @@ interface EditorPanelProps {
   voiceNoteFileName: string | null;
   onSaveVoiceNote: (blob: Blob, fileName: string) => void;
   onRemoveVoiceNote: () => void;
-  focusQrSignal?: number;
 }
 
 type EditorTab = 'identite' | 'message' | 'design' | 'programme';
@@ -83,7 +80,6 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   voiceNoteFileName,
   onSaveVoiceNote,
   onRemoveVoiceNote,
-  focusQrSignal = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<EditorTab>('identite');
   const [isDraggingAudio, setIsDraggingAudio] = useState(false);
@@ -91,39 +87,17 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [savingPdfServer, setSavingPdfServer] = useState(false);
-  const [vercelInput, setVercelInput] = useState(() => {
-    const match = (state.qrUrl || '').match(/^https?:\/\/([a-z0-9-]+)\.vercel\.app/i);
-    return match ? match[1] : '';
-  });
   const photoInputRef = useRef<HTMLInputElement>(null);
   const secondaryPhotoInputRef = useRef<HTMLInputElement>(null);
   const galaBgInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
-  const qrInputRef = useRef<HTMLInputElement>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const recordingChunksRef = useRef<Blob[]>([]);
-  const recordingTimerRef = useRef<number | null>(null);
+  const micSessionRef = useRef<ActiveMicSession | null>(null);
   const activePalette = resolveActivePalette(state);
 
   useEffect(() => {
-    if (focusQrSignal > 0) {
-      setActiveTab('message');
-      window.setTimeout(() => {
-        qrInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        qrInputRef.current?.focus();
-      }, 60);
-    }
-  }, [focusQrSignal]);
-
-  useEffect(() => {
     return () => {
-      if (recordingTimerRef.current) {
-        window.clearInterval(recordingTimerRef.current);
-      }
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      }
+      micSessionRef.current?.abort();
     };
   }, []);
 
@@ -140,49 +114,30 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   };
 
   const handleStartRecording = async () => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      onNotify('L’enregistrement micro n’est pas disponible sur ce navigateur.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      recordingChunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          recordingChunksRef.current.push(event.data);
-        }
-      };
-      recorder.onstop = () => {
-        const mimeType = recorder.mimeType || 'audio/webm';
-        const blob = new Blob(recordingChunksRef.current, { type: mimeType });
-        stream.getTracks().forEach((t) => t.stop());
-        if (recordingTimerRef.current) {
-          window.clearInterval(recordingTimerRef.current);
-          recordingTimerRef.current = null;
-        }
+    setRecordingSeconds(0);
+    const session = await startMicRecording({
+      onTick: (sec) => setRecordingSeconds(sec),
+      onError: (msg) => {
+        micSessionRef.current = null;
         setIsRecording(false);
         setRecordingSeconds(0);
-        if (blob.size > 0) {
-          onSaveVoiceNote(blob, `note-vocale-prosmed-${new Date().toISOString().slice(0, 10)}.webm`);
-        }
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
+        onNotify(msg);
+      },
+      onComplete: ({ blob, ext }) => {
+        micSessionRef.current = null;
+        setIsRecording(false);
+        setRecordingSeconds(0);
+        onSaveVoiceNote(blob, `note-vocale-prosmed-${new Date().toISOString().slice(0, 10)}.${ext}`);
+      },
+    });
+    if (session) {
+      micSessionRef.current = session;
       setIsRecording(true);
-      setRecordingSeconds(0);
-      recordingTimerRef.current = window.setInterval(() => {
-        setRecordingSeconds((s) => s + 1);
-      }, 1000);
-    } catch {
-      onNotify('Accès au microphone refusé. Vous pouvez déposer un fichier audio à la place.');
     }
   };
 
   const handleStopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
+    micSessionRef.current?.stop();
   };
 
   const handleImageUpload = (
@@ -217,9 +172,9 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         onUpdateState({
           galaBgPhotoUrl: result,
           showGalaBgPhoto: true,
-          galaBgOffsetY: 35,
+          galaBgOffsetY: 26,
         });
-        onNotify('Photo d’arrière-plan fondu appliquée au mode Gala.');
+        onNotify('Photo d’arrière-plan fondu appliquée.');
       } else {
         onChange('logoUrl', result);
         onNotify('Logo de l’association importé.');
@@ -285,29 +240,33 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     onChange('roadmap', updated);
   };
 
-  const galaScaleValue = state.galaPhotoScale ?? 1.15;
-  const galaBgOpacityValue = state.galaBgOpacity ?? 0.3;
-  const galaBgBlurValue = state.galaBgBlur ?? 1.5;
-  const galaBgOffsetYValue = state.galaBgOffsetY ?? 35;
+  const galaScaleValue = state.galaPhotoScale ?? 1.48;
+  const showForegroundPhoto = state.showForegroundPhoto !== false;
+  const galaBgOpacityValue = state.galaBgOpacity ?? 0.96;
+  const galaBgBlurValue = state.galaBgBlur ?? 0;
+  const galaBgOffsetYValue = state.galaBgOffsetY ?? 22;
 
   const renderGalaPhotoControls = () => (
     <div className="space-y-4 rounded-xl border border-[#DDD5C5] bg-white p-3.5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#112545] flex items-center gap-1.5">
           <Maximize2 className="w-3.5 h-3.5 text-[#B58B3E]" />
-          <span>Options du mode Gala</span>
+          <span>Portrait & arrière-plan fondu</span>
         </h3>
-        {(galaScaleValue !== 1.15 || state.showGalaBgPhoto) && (
+        {(showForegroundPhoto ||
+          !state.showGalaBgPhoto ||
+          state.galaBgPhotoUrl !== DEFAULT_GALA_BG_PHOTO_URL) && (
           <button
             type="button"
             onClick={() =>
               onUpdateState({
-                galaPhotoScale: 1.15,
-                showGalaBgPhoto: false,
-                galaBgPhotoUrl: FACULTY_COURTYARD_URL,
-                galaBgOpacity: 0.3,
-                galaBgBlur: 1.5,
-                galaBgOffsetY: 35,
+                galaPhotoScale: 1.48,
+                showForegroundPhoto: false,
+                showGalaBgPhoto: true,
+                galaBgPhotoUrl: DEFAULT_GALA_BG_PHOTO_URL,
+                galaBgOpacity: 0.96,
+                galaBgBlur: 0,
+                galaBgOffsetY: 22,
                 galaBgGrayscale: false,
               })
             }
@@ -319,49 +278,64 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         )}
       </div>
 
-      {/* Portrait frame enlargement slider */}
-      <div className="space-y-2">
-        <label className="block space-y-1">
-          <div className="flex items-center justify-between text-xs text-[#3D3A34]">
-            <span className="font-medium">Taille du portrait</span>
-            <span className="tabular-nums font-semibold text-[#112545]">
-              {Math.round(galaScaleValue * 100)}%
-            </span>
+      {/* Toggle foreground framed portrait */}
+      <label className="flex items-center justify-between gap-2 cursor-pointer">
+        <span className="text-xs font-medium text-[#3D3A34]">
+          Afficher le cadre photo devant
+        </span>
+        <input
+          type="checkbox"
+          checked={showForegroundPhoto}
+          onChange={(e) => onChange('showForegroundPhoto', e.target.checked)}
+          className="w-4 h-4 accent-[#112545] rounded cursor-pointer"
+        />
+      </label>
+
+      {/* Portrait frame enlargement slider (only when foreground portrait is visible) */}
+      {showForegroundPhoto && (
+        <div className="space-y-2">
+          <label className="block space-y-1">
+            <div className="flex items-center justify-between text-xs text-[#3D3A34]">
+              <span className="font-medium">Taille du cadre portrait</span>
+              <span className="tabular-nums font-semibold text-[#112545]">
+                {Math.round(galaScaleValue * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.85}
+              max={1.75}
+              step={0.05}
+              value={galaScaleValue}
+              onChange={(e) => onChange('galaPhotoScale', parseFloat(e.target.value))}
+              className="w-full accent-[#112545]"
+            />
+          </label>
+          <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFECE5] rounded-lg">
+            {[
+              { label: 'Classique', value: 1.05 },
+              { label: 'Grand', value: 1.45 },
+              { label: 'Présence max', value: 1.7 },
+            ].map((preset) => {
+              const active = Math.abs(galaScaleValue - preset.value) < 0.06;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => onChange('galaPhotoScale', preset.value)}
+                  className={`py-1 px-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'bg-white text-[#131924] shadow-xs'
+                      : 'text-[#5C5850] hover:text-[#131924]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
           </div>
-          <input
-            type="range"
-            min={0.85}
-            max={1.65}
-            step={0.05}
-            value={galaScaleValue}
-            onChange={(e) => onChange('galaPhotoScale', parseFloat(e.target.value))}
-            className="w-full accent-[#112545]"
-          />
-        </label>
-        <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFECE5] rounded-lg">
-          {[
-            { label: 'Classique', value: 1.0 },
-            { label: 'Grand', value: 1.3 },
-            { label: 'Très grand', value: 1.6 },
-          ].map((preset) => {
-            const active = Math.abs(galaScaleValue - preset.value) < 0.06;
-            return (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => onChange('galaPhotoScale', preset.value)}
-                className={`py-1 px-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'bg-white text-[#131924] shadow-xs'
-                    : 'text-[#5C5850] hover:text-[#131924]'
-                }`}
-              >
-                {preset.label}
-              </button>
-            );
-          })}
         </div>
-      </div>
+      )}
 
       <hr className="border-[#EFECE5]" />
 
@@ -370,7 +344,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-[#3D3A34] flex items-center gap-1.5">
             <ImageIcon className="w-3.5 h-3.5 text-[#B58B3E]" />
-            <span>Photo en arrière-plan fondu</span>
+            <span>Photo d’arrière-plan</span>
           </span>
           <input
             type="checkbox"
@@ -379,10 +353,10 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               const checked = e.target.checked;
               onUpdateState({
                 showGalaBgPhoto: checked,
-                galaBgPhotoUrl: state.galaBgPhotoUrl || FACULTY_COURTYARD_URL,
+                galaBgPhotoUrl: state.galaBgPhotoUrl || DEFAULT_GALA_BG_PHOTO_URL,
               });
             }}
-            aria-label="Activer la photo en arrière-plan fondu"
+            aria-label="Activer la photo en arrière-plan"
             className="w-4 h-4 accent-[#112545] rounded cursor-pointer"
           />
         </div>
@@ -436,15 +410,15 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
           <div className="space-y-2.5 pt-1">
             <label className="block space-y-1">
               <div className="flex items-center justify-between text-xs text-[#5C5850]">
-                <span>Intensité du fondu</span>
+                <span>Visibilité de la photo</span>
                 <span className="tabular-nums font-medium text-[#131924]">
                   {Math.round(galaBgOpacityValue * 100)}%
                 </span>
               </div>
               <input
                 type="range"
-                min={0.08}
-                max={0.65}
+                min={0.1}
+                max={1}
                 step={0.02}
                 value={galaBgOpacityValue}
                 onChange={(e) => onChange('galaBgOpacity', parseFloat(e.target.value))}
@@ -682,7 +656,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
               </div>
             </section>
 
-            {state.template === 'gala' && renderGalaPhotoControls()}
+            {(state.template === 'gala' || state.template === 'editorial') && renderGalaPhotoControls()}
 
             <hr className="border-[#E8E4DC]" />
 
@@ -1021,112 +995,13 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 </a>
               </div>
 
-              <p className="text-[11px] leading-relaxed text-[#59564E]">
-                Le QR code et le bouton <strong>« Cliquez ici »</strong> ouvrent directement tout votre programme. Pour envoyer l’affiche sur WhatsApp ou par email avec le bouton vraiment cliquable, utilisez le bouton <strong>PDF cliquable</strong> au-dessus de l’affiche.
-              </p>
-
-              {(isUnreachableQrUrl(state.qrUrl) ||
-                (typeof window !== 'undefined' &&
-                  window.location.hostname.startsWith('ais-dev-') &&
-                  state.qrUrl.includes('ais-pre-'))) && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 space-y-1.5 text-[11px] leading-relaxed text-amber-950">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700 mt-0.5" />
-                    <div>
-                      <strong>Adresse non publiée :</strong> entrez ci-dessous le nom de votre projet Vercel pour générer votre lien <strong>.vercel.app</strong> (après déploiement sur Vercel, le QR s’ouvrira sans erreur sur tous les téléphones).
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Quick .vercel.app domain helper */}
-              <div className="rounded-lg border border-[#DCD7CD] bg-white p-2.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-[#112545]">
-                    Lien rapide Vercel (.vercel.app)
-                  </span>
-                  {state.qrUrl.includes('.vercel.app') && (
-                    <span className="text-[10px] font-semibold text-emerald-700">
-                      .vercel.app actif
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center rounded-lg border border-[#DCD7CD] bg-[#FAF9F6] overflow-hidden focus-within:border-[#112545]">
-                  <input
-                    ref={qrInputRef}
-                    type="text"
-                    value={vercelInput}
-                    onChange={(e) => setVercelInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const built = buildVercelProgrammeUrl(vercelInput, 'programme');
-                        if (built) {
-                          onChange('qrUrl', built);
-                          onNotify(`QR code réglé sur ${built}`);
-                        }
-                      }
-                    }}
-                    placeholder="nom-de-votre-projet"
-                    aria-label="Nom de votre projet Vercel"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white focus:outline-none"
-                  />
-                  <span className="px-2 py-1.5 text-[11px] font-medium text-[#5C5850] bg-[#EFECE5] border-l border-[#DCD7CD] whitespace-nowrap">
-                    .vercel.app
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={!vercelInput.trim()}
-                    onClick={() => {
-                      const built = buildVercelProgrammeUrl(vercelInput, 'programme');
-                      if (built) {
-                        onChange('qrUrl', built);
-                        onNotify('QR code réglé sur la page Programme (.vercel.app).');
-                      }
-                    }}
-                    className="py-1.5 px-2 text-[11px] font-semibold text-white bg-[#112545] hover:bg-[#1A3561] disabled:opacity-45 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    Page programme
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!vercelInput.trim()}
-                    onClick={() => {
-                      const built = buildVercelProgrammeUrl(vercelInput, 'pdf');
-                      if (built) {
-                        onChange('qrUrl', built);
-                        onNotify('QR code réglé sur le PDF (.vercel.app).');
-                      }
-                    }}
-                    className="py-1.5 px-2 text-[11px] font-semibold text-[#112545] bg-[#FAF8F3] border border-[#DCD7CD] hover:border-[#112545] disabled:opacity-45 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    PDF direct
-                  </button>
-                </div>
-              </div>
-
               <label className="block space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-[#3D3A34] flex items-center gap-1.5">
                     <QrCode className="w-3.5 h-3.5 text-[#6B665D]" />
-                    Lien complet du QR code
+                    Lien du QR code
                   </span>
                   <div className="flex items-center gap-2">
-                    {typeof window !== 'undefined' && !window.location.hostname.startsWith('ais-dev-') && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const progUrl = `${window.location.origin}/#programme`;
-                          onChange('qrUrl', progUrl);
-                          onNotify('QR code réglé sur la page complète du programme.');
-                        }}
-                        className="text-[11px] font-medium text-[#112545] hover:underline cursor-pointer"
-                      >
-                        Utiliser ce site
-                      </button>
-                    )}
                     {state.qrUrl && /^https?:\/\//.test(state.qrUrl.trim()) && (
                       <a
                         href={state.qrUrl.trim()}
@@ -1142,19 +1017,14 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                 <input
                   type="url"
                   value={state.qrUrl}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    onChange('qrUrl', next);
-                    const match = next.match(/^https?:\/\/([a-z0-9-]+)\.vercel\.app/i);
-                    if (match) setVercelInput(match[1]);
-                  }}
+                  onChange={(e) => onChange('qrUrl', e.target.value)}
                   onBlur={(e) => {
-                    const normalized = normalizeQrUrl(e.target.value);
-                    if (normalized && normalized !== state.qrUrl) {
-                      onChange('qrUrl', normalized);
+                    const interactive = ensureInteractiveProgrammeUrl(e.target.value);
+                    if (interactive && interactive !== state.qrUrl) {
+                      onChange('qrUrl', interactive);
                     }
                   }}
-                  placeholder="https://mon-site.vercel.app/#programme"
+                  placeholder="https://mon-site.vercel.app/programme"
                   className="w-full px-3 py-2 text-xs bg-white border border-[#DCD7CD] rounded-lg focus:outline-none focus:border-[#112545]"
                 />
               </label>
@@ -1292,7 +1162,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                   );
                 })}
               </div>
-              {state.template === 'gala' && (
+              {(state.template === 'gala' || state.template === 'editorial') && (
                 <div className="pt-2">{renderGalaPhotoControls()}</div>
               )}
             </section>

@@ -16,15 +16,30 @@ import {
   Music,
   ChevronDown,
   ChevronUp,
+  Sparkles,
+  Loader2,
+  Video,
 } from 'lucide-react';
 import type { CampaignState } from '../types/campaign';
-import { JOURNEY_SLIDES, resolveActiveFont, resolveActivePalette } from '../data/presets';
 import {
+  JOURNEY_SLIDES,
+  OPENING_106_AUDIO_URL,
+  OPENING_106_POSTER_URL,
+  OPENING_106_SLIDES,
+  OPENING_106_VIDEO_CLIP_SEC,
+  OPENING_106_VIDEO_URL,
+  resolveActiveFont,
+  resolveActivePalette,
+  resolveEffectiveQrUrl,
+} from '../data/presets';
+import {
+  OPENING_PHOTO_SPLIT,
   VIDEO_SPECS,
   getVideoScenes,
   renderCampaignFrame,
   type DrawableMedia,
   type JourneyAssetItem,
+  type OpeningAssetItem,
   type VideoAspect,
   type VideoAssets,
 } from '../utils/videoRenderer';
@@ -32,19 +47,75 @@ import {
   MUSIC_PRESETS,
   startBackgroundMusic,
   type MusicTrackId,
+  type VoiceDuckWindow,
 } from '../utils/backgroundMusic';
-import { buildSceneScripts, type SceneVoiceMap } from '../utils/sceneScripts';
+import {
+  VOICEOVER_PROFILES,
+  buildSceneScripts,
+  probeAudioDuration,
+  synthesizeVoiceOverClip,
+  type SceneVoiceMap,
+  type VoiceOverPersonaId,
+} from '../utils/sceneScripts';
+import { startMicRecording, type ActiveMicSession } from '../utils/micRecorder';
 
 interface VideoStudioViewProps {
   state: CampaignState;
   voiceNoteUrl: string | null;
   voiceNoteFileName: string | null;
   sceneVoices: SceneVoiceMap;
+  sceneVoicesLoaded: boolean;
   onSaveVoiceNote: (blob: Blob, fileName: string) => void;
   onRemoveVoiceNote: () => void;
-  onSaveSceneVoice: (sceneId: string, blob: Blob, fileName: string) => void;
+  onSaveSceneVoice: (
+    sceneId: string,
+    blob: Blob,
+    fileName: string,
+    fallbackDurationSec?: number,
+    silent?: boolean
+  ) => void;
   onRemoveSceneVoice: (sceneId: string) => void;
   onNotify: (msg: string) => void;
+}
+
+const AUTO_FENRIR_VOICE_KEY = 'prosmed_auto_fenrir_voice_v1';
+const VOICE_LEAD_IN_SEC = 0.35;
+const VOICE_TRAIL_OUT_SEC = 0.95;
+// Minimum duration for Section d'ouverture · La 106 so Phase B plays the 10.8s "106!" video at natural 1x speed
+const OPENING_MIN_DURATION_SEC = Math.ceil((OPENING_106_VIDEO_CLIP_SEC / (1 - OPENING_PHOTO_SPLIT)) * 2) / 2;
+
+/**
+ * Shared broadcast voice mastering chain (rumble high-pass + gentle vocal presence +
+ * smooth leveling compressor) used identically in preview and HD export so the candidate's
+ * natural voice stays crisp, warm, and intelligible above the soundtrack.
+ */
+function createVoiceMasteringBus(ctx: AudioContext, destination: AudioNode): GainNode {
+  const input = ctx.createGain();
+  input.gain.value = 1.18;
+
+  const highPass = ctx.createBiquadFilter();
+  highPass.type = 'highpass';
+  highPass.frequency.value = 85;
+  highPass.Q.value = 0.7;
+
+  const presence = ctx.createBiquadFilter();
+  presence.type = 'peaking';
+  presence.frequency.value = 3100;
+  presence.Q.value = 0.9;
+  presence.gain.value = 2.2;
+
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.value = -18;
+  compressor.knee.value = 14;
+  compressor.ratio.value = 2.8;
+  compressor.attack.value = 0.008;
+  compressor.release.value = 0.16;
+
+  input.connect(highPass);
+  highPass.connect(presence);
+  presence.connect(compressor);
+  compressor.connect(destination);
+  return input;
 }
 
 function formatSeconds(sec: number): string {
@@ -109,6 +180,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   voiceNoteUrl,
   voiceNoteFileName,
   sceneVoices,
+  sceneVoicesLoaded,
   onSaveVoiceNote,
   onRemoveVoiceNote,
   onSaveSceneVoice,
@@ -119,17 +191,22 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const font = resolveActiveFont(state);
 
   const [aspect, setAspect] = useState<VideoAspect>('story');
-  const [manualDuration, setManualDuration] = useState<number>(42);
+  const [manualDuration, setManualDuration] = useState<number>(104);
   const [syncToVoice, setSyncToVoice] = useState<boolean>(true);
   const [voiceDuration, setVoiceDuration] = useState<number>(0);
-  const [musicTrack, setMusicTrack] = useState<MusicTrackId>('piano');
-  const [musicVolume, setMusicVolume] = useState<number>(65);
+  const [musicTrack, setMusicTrack] = useState<MusicTrackId>('signature');
+  const [musicVolume, setMusicVolume] = useState<number>(70);
   const [customMusicName, setCustomMusicName] = useState<string | null>(null);
   const [customMusicBuffer, setCustomMusicBuffer] = useState<AudioBuffer | null>(null);
   const [auditioningTrack, setAuditioningTrack] = useState<MusicTrackId | null>(null);
+  const [voicePersona, setVoicePersona] = useState<VoiceOverPersonaId>('Fenrir');
+  const [isSynthesizingAll, setIsSynthesizingAll] = useState<boolean>(false);
+  const [synthProgress, setSynthProgress] = useState<{ done: number; total: number } | null>(null);
+  const [synthesizingSceneId, setSynthesizingSceneId] = useState<string | null>(null);
+  const [synthError, setSynthError] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [progress, setProgress] = useState<number>(0.14); // Start on attractive candidate portrait frame
+  const [progress, setProgress] = useState<number>(0.02); // Start on the golden "106" opening hero frame
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportResult, setExportResult] = useState<{
@@ -142,21 +219,26 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const [isDraggingAudio, setIsDraggingAudio] = useState(false);
   const [isRecordingMic, setIsRecordingMic] = useState(false);
   const [micSeconds, setMicSeconds] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
   const [recordingSceneId, setRecordingSceneId] = useState<string | null>(null);
   const [sceneMicSeconds, setSceneMicSeconds] = useState(0);
-  const [expandedSceneId, setExpandedSceneId] = useState<string | null>('intro');
+  const [expandedSceneId, setExpandedSceneId] = useState<string | null>('opening_106');
   const [playingScenePreviewId, setPlayingScenePreviewId] = useState<string | null>(null);
   const [showGlobalVoice, setShowGlobalVoice] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const qrWrapRef = useRef<HTMLDivElement>(null);
   const previewAudioRef = useRef<HTMLAudioElement>(null);
+  const openingVideoRef = useRef<HTMLVideoElement>(null);
   const assetsRef = useRef<VideoAssets>({
     primaryImg: null,
     secondaryImg: null,
     logoImg: null,
     qrCanvas: null,
     journeyItems: [],
+    openingItems: [],
+    openingVideoEl: null,
+    openingVideoPoster: null,
   });
   const [assetsVersion, setAssetsVersion] = useState(0);
 
@@ -165,22 +247,24 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const exportAbortRef = useRef<boolean>(false);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const musicInputRef = useRef<HTMLInputElement>(null);
-  const micRecorderRef = useRef<MediaRecorder | null>(null);
-  const micChunksRef = useRef<Blob[]>([]);
-  const micTimerRef = useRef<number | null>(null);
+  const micSessionRef = useRef<ActiveMicSession | null>(null);
   const ambientStopRef = useRef<(() => void) | null>(null);
   const sceneFileInputRef = useRef<HTMLInputElement>(null);
   const sceneUploadTargetRef = useRef<string | null>(null);
-  const sceneMicRecorderRef = useRef<MediaRecorder | null>(null);
-  const sceneMicChunksRef = useRef<Blob[]>([]);
-  const sceneMicTimerRef = useRef<number | null>(null);
+  const sceneMicSessionRef = useRef<ActiveMicSession | null>(null);
   const activeSceneAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeSceneIdPlayingRef = useRef<string | null>(null);
   const singleScenePreviewRef = useRef<HTMLAudioElement | null>(null);
   const auditionStopRef = useRef<(() => void) | null>(null);
   const auditionTimerRef = useRef<number | null>(null);
   const previewAudioCtxRef = useRef<AudioContext | null>(null);
+  const previewVoiceBusRef = useRef<GainNode | null>(null);
   const customMusicArrayBufRef = useRef<ArrayBuffer | null>(null);
+  const openingLiveAudioArrayBufRef = useRef<ArrayBuffer | null>(null);
+  const openingLiveAudioBufferRef = useRef<AudioBuffer | null>(null);
+  const openingLiveSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const synthAbortRef = useRef<AbortController | null>(null);
+  const autoFenrirTriggeredRef = useRef<boolean>(false);
 
   const spec = VIDEO_SPECS[aspect];
   const journeySlidesToUse = useMemo(
@@ -212,60 +296,126 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   );
   const hasSceneVoices = recordedSceneCount > 0;
 
-  // Dynamically stretch scenes so recorded readings are never cut off
-  const { scenes, effectiveDuration } = useMemo(() => {
-    if (hasSceneVoices && syncToVoice) {
-      const durations = baseScenes.map((sc) => {
-        const defaultDur = Math.max(4.5, (sc.end - sc.start) * manualDuration);
+  // Dynamically frame every scene so recorded voice passages have calm entry/exit breathing room,
+  // and sync the candidate's opening speech directly onto Section d'ouverture · La 106
+  // (7 animated 106 photos stretch smoothly to cover his speech, followed by the full 10.8s live "106!" video at 1x speed)
+  const {
+    scenes,
+    effectiveDuration,
+    voiceDuckWindows,
+    openingLiveWindow,
+    openingVoiceEndSec,
+    openingPhotoSplit,
+  } = useMemo(() => {
+    const targetTotalBase =
+      !hasSceneVoices && voiceNoteUrl && syncToVoice && voiceDuration > 2
+        ? Math.max(36, Math.min(200, Math.ceil(voiceDuration + 2)))
+        : manualDuration;
+
+    const openingClip = sceneVoices['opening_106'];
+    let computedPhotoSplit = OPENING_PHOTO_SPLIT;
+
+    const durations = baseScenes.map((sc) => {
+      const baseDur = (sc.end - sc.start) * targetTotalBase;
+
+      if (sc.id === 'opening_106') {
+        const liveDur = OPENING_106_VIDEO_CLIP_SEC;
+        const defaultPhotoDur = Math.max(
+          OPENING_MIN_DURATION_SEC - liveDur,
+          baseDur - liveDur
+        );
+        // When the opening speech is recorded on opening_106, fit the 7 animated 106 photos
+        // smoothly to the full spoken duration (with a gentle 0.6s crossfade bridge into the live "106!" video)
+        const photoPhaseDur =
+          hasSceneVoices && syncToVoice && openingClip && openingClip.durationSec > 0.4
+            ? Math.max(15.5, openingClip.durationSec + VOICE_LEAD_IN_SEC - 0.6)
+            : defaultPhotoDur;
+        const totalOpeningDur = photoPhaseDur + liveDur + 0.15;
+        computedPhotoSplit = Math.max(0.45, Math.min(0.84, photoPhaseDur / totalOpeningDur));
+        return totalOpeningDur;
+      }
+
+      let dur = Math.max(5.5, baseDur);
+      if (hasSceneVoices && syncToVoice) {
         const clip = sceneVoices[sc.id];
-        if (clip && clip.durationSec > 0.5) {
-          return Math.max(defaultDur, clip.durationSec + 0.9);
+        if (clip && clip.durationSec > 0.4) {
+          dur = Math.max(dur, clip.durationSec + VOICE_LEAD_IN_SEC + VOICE_TRAIL_OUT_SEC);
         }
-        return defaultDur;
-      });
-      const total = Math.max(12, Math.min(180, durations.reduce((a, b) => a + b, 0)));
-      let acc = 0;
-      const mapped = baseScenes.map((sc, idx) => {
-        const start = acc / total;
-        acc += durations[idx];
-        const end = idx === baseScenes.length - 1 ? 1 : acc / total;
-        return { ...sc, start, end };
-      });
-      return { scenes: mapped, effectiveDuration: total };
+      }
+      return dur;
+    });
+
+    const total = Math.max(16, durations.reduce((a, b) => a + b, 0));
+    let acc = 0;
+    const windows: VoiceDuckWindow[] = [];
+    const mapped = baseScenes.map((sc, idx) => {
+      const sceneStartSec = acc;
+      const start = sceneStartSec / total;
+      acc += durations[idx];
+      const end = idx === baseScenes.length - 1 ? 1 : acc / total;
+      if (hasSceneVoices) {
+        const clip = sceneVoices[sc.id];
+        if (clip && clip.durationSec > 0.3) {
+          const clipStart = sceneStartSec + VOICE_LEAD_IN_SEC;
+          const clipEnd = Math.min(acc - 0.1, clipStart + clip.durationSec);
+          if (clipEnd > clipStart + 0.15) {
+            windows.push({ startSec: clipStart, endSec: clipEnd });
+          }
+        }
+      }
+      return { ...sc, start, end };
+    });
+
+    if (!hasSceneVoices && voiceNoteUrl && voiceDuration > 2) {
+      windows.push({ startSec: 0, endSec: Math.min(total, voiceDuration) });
     }
 
-    if (voiceNoteUrl && syncToVoice && voiceDuration > 2) {
-      return {
-        scenes: baseScenes,
-        effectiveDuration: Math.max(20, Math.min(120, Math.ceil(voiceDuration + 1.5))),
-      };
+    const openingSc = mapped.find((sc) => sc.id === 'opening_106');
+    let liveWin: { startSec: number; endSec: number; clipDurSec: number } | null = null;
+    let openVoiceEnd = 0;
+
+    if (openingSc) {
+      const startSec = openingSc.start * total;
+      const endSec = openingSc.end * total;
+      const durSec = endSec - startSec;
+      const liveStart = startSec + durSec * computedPhotoSplit;
+      const liveDur = Math.min(OPENING_106_VIDEO_CLIP_SEC, Math.max(2, endSec - liveStart - 0.08));
+      liveWin = { startSec: liveStart, endSec: liveStart + liveDur, clipDurSec: liveDur };
+
+      // Automatically duck background music so the live "106! 106!" chant is vibrant & clear
+      windows.push({ startSec: liveWin.startSec, endSec: liveWin.endSec });
+
+      if (openingClip && openingClip.durationSec > 0.3) {
+        openVoiceEnd = Math.min(endSec - 0.08, startSec + VOICE_LEAD_IN_SEC + openingClip.durationSec);
+      }
     }
 
-    return { scenes: baseScenes, effectiveDuration: manualDuration };
+    return {
+      scenes: mapped,
+      effectiveDuration: total,
+      voiceDuckWindows: windows,
+      openingLiveWindow: liveWin,
+      openingVoiceEndSec: openVoiceEnd,
+      openingPhotoSplit: computedPhotoSplit,
+    };
   }, [baseScenes, hasSceneVoices, manualDuration, sceneVoices, syncToVoice, voiceDuration, voiceNoteUrl]);
 
-  const safeQrValue =
-    state.qrUrl && state.qrUrl.trim().length > 0
-      ? state.qrUrl.trim()
-      : typeof window !== 'undefined'
-        ? `${window.location.origin}/#programme`
-        : '/#programme';
+  const safeQrValue = resolveEffectiveQrUrl(state.qrUrl);
 
-  // Probe voice note duration when loaded
+  // Probe voice note duration reliably (including Chrome MediaRecorder WebM blobs)
   useEffect(() => {
     if (!voiceNoteUrl) {
       setVoiceDuration(0);
       return;
     }
-    const audio = new Audio(voiceNoteUrl);
-    const onMeta = () => {
-      if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setVoiceDuration(audio.duration);
+    let cancelled = false;
+    void probeAudioDuration(voiceNoteUrl).then((dur) => {
+      if (!cancelled && dur > 0) {
+        setVoiceDuration(dur);
       }
-    };
-    audio.addEventListener('loadedmetadata', onMeta);
+    });
     return () => {
-      audio.removeEventListener('loadedmetadata', onMeta);
+      cancelled = true;
     };
   }, [voiceNoteUrl]);
 
@@ -280,13 +430,26 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
   // Clean up mic / playback timers on unmount
   useEffect(() => {
+    const vidEl = openingVideoRef.current;
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
-      if (micTimerRef.current) window.clearInterval(micTimerRef.current);
-      if (sceneMicTimerRef.current) window.clearInterval(sceneMicTimerRef.current);
+      synthAbortRef.current?.abort();
+      micSessionRef.current?.abort();
+      sceneMicSessionRef.current?.abort();
       if (auditionTimerRef.current) window.clearTimeout(auditionTimerRef.current);
       if (ambientStopRef.current) ambientStopRef.current();
       if (auditionStopRef.current) auditionStopRef.current();
+      if (openingLiveSourceRef.current) {
+        try {
+          openingLiveSourceRef.current.stop();
+        } catch {
+          // ignore
+        }
+        openingLiveSourceRef.current = null;
+      }
+      if (vidEl) {
+        vidEl.pause();
+      }
       if (activeSceneAudioRef.current) {
         activeSceneAudioRef.current.pause();
         activeSceneAudioRef.current = null;
@@ -301,11 +464,47 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     };
   }, []);
 
-  // Load & cache images + QR canvas into VideoAssets
+  // Preload Opening 106 live audio track + photos + video poster once on mount
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(OPENING_106_AUDIO_URL)
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((buf) => {
+        if (!cancelled && buf) {
+          openingLiveAudioArrayBufRef.current = buf;
+          openingLiveAudioBufferRef.current = null;
+        }
+      })
+      .catch(() => {});
+
+    Promise.all([
+      Promise.all(
+        OPENING_106_SLIDES.map(async (slide): Promise<OpeningAssetItem | null> => {
+          const media = await loadDrawableMedia(slide.src, 1360);
+          return media ? { slide, media } : null;
+        })
+      ),
+      loadDrawableMedia(OPENING_106_POSTER_URL, 1360),
+    ]).then(([loadedOpening, poster]) => {
+      if (cancelled) return;
+      assetsRef.current = {
+        ...assetsRef.current,
+        openingItems: loadedOpening.filter((item): item is OpeningAssetItem => item !== null),
+        openingVideoPoster: poster,
+        openingVideoEl: openingVideoRef.current,
+      };
+      setAssetsVersion((v) => v + 1);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load & cache campaign images + QR canvas into VideoAssets
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      loadDrawableMedia(state.photoUrl, 1280),
       loadDrawableMedia(state.showSecondaryPhoto ? state.secondaryPhotoUrl : null, 1280),
       loadImageElement(state.logoUrl || '/assets/prosmed_106_emblem.jpg'),
       Promise.all(
@@ -314,22 +513,30 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           return media ? { slide, media } : null;
         })
       ),
-    ]).then(([primaryImg, secondaryImg, logoImg, loadedJourney]) => {
+    ]).then(([secondaryImg, logoImg, loadedJourney]) => {
       if (cancelled) return;
       const qrCanvas = qrWrapRef.current?.querySelector('canvas') ?? null;
       assetsRef.current = {
-        primaryImg,
+        ...assetsRef.current,
+        primaryImg: null,
         secondaryImg,
         logoImg,
         qrCanvas,
         journeyItems: loadedJourney.filter((item): item is JourneyAssetItem => item !== null),
+        openingVideoEl: openingVideoRef.current,
       };
       setAssetsVersion((v) => v + 1);
     });
     return () => {
       cancelled = true;
     };
-  }, [state.photoUrl, state.secondaryPhotoUrl, state.showSecondaryPhoto, state.logoUrl, safeQrValue, journeySlidesToUse]);
+  }, [
+    state.secondaryPhotoUrl,
+    state.showSecondaryPhoto,
+    state.logoUrl,
+    safeQrValue,
+    journeySlidesToUse,
+  ]);
 
   const drawFrame = useCallback(
     (normT: number) => {
@@ -339,6 +546,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       if (!ctx) return;
       const qrCanvas = qrWrapRef.current?.querySelector('canvas') ?? assetsRef.current.qrCanvas;
       assetsRef.current.qrCanvas = qrCanvas;
+      assetsRef.current.openingVideoEl = openingVideoRef.current;
+      assetsRef.current.openingPhotoSplit = openingPhotoSplit;
       renderCampaignFrame(
         ctx,
         spec.width,
@@ -351,15 +560,164 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         scenes
       );
     },
-    [spec.width, spec.height, state, palette, font, scenes]
+    [spec.width, spec.height, state, palette, font, scenes, openingPhotoSplit]
+  );
+
+  // Keep the muted Opening 106 <video> frame synced with playback, scrubbing, and HD export
+  const syncOpeningVideoToProgress = useCallback(
+    (normT: number, isActivelyPlaying: boolean) => {
+      const vid = openingVideoRef.current;
+      if (!vid || !openingLiveWindow) return;
+      const elapsedSec = normT * effectiveDuration;
+      const inLiveRange =
+        elapsedSec >= openingLiveWindow.startSec - 0.04 &&
+        elapsedSec <= openingLiveWindow.endSec + 0.08;
+
+      if (inLiveRange) {
+        const targetSec = Math.max(
+          0,
+          Math.min(OPENING_106_VIDEO_CLIP_SEC - 0.05, elapsedSec - openingLiveWindow.startSec)
+        );
+        if (isActivelyPlaying) {
+          if (vid.paused) {
+            if (Math.abs(vid.currentTime - targetSec) > 0.16) {
+              try {
+                vid.currentTime = targetSec;
+              } catch {
+                // ignore seek before metadata
+              }
+            }
+            vid.play().catch(() => {});
+          } else if (Math.abs(vid.currentTime - targetSec) > 0.45) {
+            try {
+              vid.currentTime = targetSec;
+            } catch {
+              // ignore
+            }
+          }
+        } else {
+          if (!vid.paused) vid.pause();
+          if (Math.abs(vid.currentTime - targetSec) > 0.08) {
+            try {
+              vid.currentTime = targetSec;
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } else {
+        if (!vid.paused) vid.pause();
+        // Pre-park at 0 shortly before Phase B starts so video entry has zero decode stall
+        if (
+          elapsedSec >= openingLiveWindow.startSec - 3.5 &&
+          elapsedSec < openingLiveWindow.startSec - 0.04 &&
+          vid.currentTime > 0.05
+        ) {
+          try {
+            vid.currentTime = 0;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
+    [effectiveDuration, openingLiveWindow]
+  );
+
+  // Schedule the broadcast-mastered live "106! 106!" video chant audio in preview or export,
+  // blending smoothly with background music (ducked) and any overlapping opening voiceover
+  const scheduleOpeningLiveAudio = useCallback(
+    async (
+      ctx: AudioContext,
+      destination: AudioNode,
+      startOffsetSec: number,
+      audioBaseTime: number,
+      reusePreviewCache: boolean
+    ): Promise<AudioBufferSourceNode | null> => {
+      if (!openingLiveWindow) return null;
+      const rawBuf = openingLiveAudioArrayBufRef.current;
+      if (!rawBuf) return null;
+
+      const relStart = openingLiveWindow.startSec - startOffsetSec;
+      const relEnd = openingLiveWindow.endSec - startOffsetSec;
+      if (relEnd <= 0.05) return null;
+
+      let decoded: AudioBuffer | null = reusePreviewCache ? openingLiveAudioBufferRef.current : null;
+      if (!decoded) {
+        try {
+          decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+          if (reusePreviewCache) {
+            openingLiveAudioBufferRef.current = decoded;
+          }
+        } catch {
+          return null;
+        }
+      }
+
+      const whenDelay = Math.max(0, relStart);
+      const offsetInAudio = Math.max(0, -relStart);
+      const maxPlayDur = Math.min(
+        openingLiveWindow.clipDurSec - offsetInAudio,
+        decoded.duration - offsetInAudio
+      );
+      if (maxPlayDur <= 0.08) return null;
+
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+
+      const gain = ctx.createGain();
+      const t0 = audioBaseTime + whenDelay;
+      const tEnd = t0 + maxPlayDur;
+      const fullLevel = 0.98;
+      const blendWithVoiceLevel = 0.48;
+
+      const voiceOverlapEndAbs =
+        openingVoiceEndSec > openingLiveWindow.startSec + 0.15 ? openingVoiceEndSec : 0;
+      const voiceOverlapRemaining =
+        voiceOverlapEndAbs > 0 ? voiceOverlapEndAbs - (startOffsetSec + whenDelay) : 0;
+
+      const entryLevel = voiceOverlapRemaining > 0.1 ? blendWithVoiceLevel : fullLevel;
+
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(entryLevel, t0 + Math.min(0.32, maxPlayDur * 0.25));
+
+      // If the candidate's voice overlaps the start of the live "106!" video, keep the crowd chant
+      // present underneath (48%) and swell it smoothly to full electric presence (98%) once his voice finishes
+      if (voiceOverlapRemaining > 0.1 && voiceOverlapRemaining < maxPlayDur - 0.35) {
+        const swellStart = t0 + voiceOverlapRemaining;
+        gain.gain.setValueAtTime(blendWithVoiceLevel, swellStart);
+        gain.gain.linearRampToValueAtTime(
+          fullLevel,
+          Math.min(tEnd - 0.25, swellStart + 0.45)
+        );
+      }
+
+      const fadeOutStart = Math.max(t0 + 0.2, tEnd - 0.55);
+      gain.gain.setValueAtTime(
+        voiceOverlapRemaining >= maxPlayDur - 0.35 ? blendWithVoiceLevel : fullLevel,
+        fadeOutStart
+      );
+      gain.gain.linearRampToValueAtTime(0.0001, tEnd);
+
+      src.connect(gain);
+      gain.connect(destination);
+      try {
+        src.start(t0, offsetInAudio, maxPlayDur);
+        return src;
+      } catch {
+        return null;
+      }
+    },
+    [openingLiveWindow, openingVoiceEndSec]
   );
 
   // Redraw immediately when static inputs or assets change
   useEffect(() => {
     if (!isPlaying && !isExporting) {
+      syncOpeningVideoToProgress(progress, false);
       drawFrame(progress);
     }
-  }, [drawFrame, progress, isPlaying, isExporting, assetsVersion]);
+  }, [drawFrame, progress, isPlaying, isExporting, assetsVersion, syncOpeningVideoToProgress]);
 
   const stopAudition = useCallback(() => {
     if (auditionTimerRef.current) {
@@ -389,6 +747,17 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     }
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
+    }
+    if (openingVideoRef.current && !openingVideoRef.current.paused) {
+      openingVideoRef.current.pause();
+    }
+    if (openingLiveSourceRef.current) {
+      try {
+        openingLiveSourceRef.current.stop();
+      } catch {
+        // ignore
+      }
+      openingLiveSourceRef.current = null;
     }
     if (activeSceneAudioRef.current) {
       activeSceneAudioRef.current.pause();
@@ -480,9 +849,191 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     customMusicArrayBufRef.current = null;
     setCustomMusicBuffer(null);
     setCustomMusicName(null);
-    setMusicTrack('piano');
+    setMusicTrack('signature');
     onNotify('Musique personnalisée retirée.');
   }, [onNotify, stopAudition]);
+
+  const handleCancelSynthesis = useCallback(() => {
+    synthAbortRef.current?.abort();
+  }, []);
+
+  const handleSynthesizeScene = useCallback(
+    async (sceneId: string) => {
+      if (isExporting || isSynthesizingAll || synthesizingSceneId) return;
+      const scriptObj = sceneScripts.find((item) => item.id === sceneId);
+      if (!scriptObj) return;
+
+      stopPreviewPlayback();
+      const sc = scenes.find((s) => s.id === sceneId);
+      if (sc) {
+        const p = sc.start + 0.03;
+        setProgress(p);
+        drawFrame(p);
+      }
+
+      const controller = new AbortController();
+      synthAbortRef.current = controller;
+      setSynthesizingSceneId(sceneId);
+      setSynthError(null);
+
+      try {
+        const blob = await synthesizeVoiceOverClip({
+          text: scriptObj.script,
+          voice: voicePersona,
+          style: scriptObj.voiceStyle,
+          signal: controller.signal,
+        });
+        onSaveSceneVoice(
+          sceneId,
+          blob,
+          `voix-off-${voicePersona.toLowerCase()}-${sceneId}.wav`,
+          undefined,
+          true
+        );
+        setSyncToVoice(true);
+        onNotify(`Voix off pro prête pour « ${scriptObj.title} ».`);
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          onNotify('Synthèse de la voix off annulée.');
+        } else {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Impossible de générer la voix off pour cette page.';
+          setSynthError(msg);
+          onNotify(msg);
+        }
+      } finally {
+        synthAbortRef.current = null;
+        setSynthesizingSceneId(null);
+      }
+    },
+    [
+      drawFrame,
+      isExporting,
+      isSynthesizingAll,
+      onNotify,
+      onSaveSceneVoice,
+      sceneScripts,
+      scenes,
+      stopPreviewPlayback,
+      synthesizingSceneId,
+      voicePersona,
+    ]
+  );
+
+  const handleSynthesizeAllScenes = useCallback(
+    async (overrideVoice?: VoiceOverPersonaId) => {
+      if (isExporting || isSynthesizingAll || synthesizingSceneId) return;
+      stopPreviewPlayback();
+
+      const activeVoice = overrideVoice ?? voicePersona;
+      const controller = new AbortController();
+      synthAbortRef.current = controller;
+      setIsSynthesizingAll(true);
+      setSynthError(null);
+      setSynthProgress({ done: 0, total: scenes.length });
+
+      let completed = 0;
+      try {
+        for (const sc of scenes) {
+          if (controller.signal.aborted) break;
+          const scriptObj = sceneScripts.find((item) => item.id === sc.id);
+          if (!scriptObj) {
+            completed += 1;
+            setSynthProgress({ done: completed, total: scenes.length });
+            continue;
+          }
+          setSynthesizingSceneId(sc.id);
+          const blob = await synthesizeVoiceOverClip({
+            text: scriptObj.script,
+            voice: activeVoice,
+            style: scriptObj.voiceStyle,
+            signal: controller.signal,
+          });
+          onSaveSceneVoice(
+            sc.id,
+            blob,
+            `voix-off-${activeVoice.toLowerCase()}-${sc.id}.wav`,
+            undefined,
+            true
+          );
+          completed += 1;
+          setSynthProgress({ done: completed, total: scenes.length });
+        }
+
+        if (controller.signal.aborted) {
+          onNotify('Génération de la voix off interrompue.');
+        } else {
+          if (activeVoice === 'Fenrir') {
+            try {
+              window.localStorage.setItem(AUTO_FENRIR_VOICE_KEY, 'done');
+            } catch {
+              // ignore storage errors
+            }
+          }
+          setSyncToVoice(true);
+          onNotify(
+            activeVoice === 'Fenrir'
+              ? 'Voix off dynamique prête sur toute la vidéo ! Lancez la lecture pour écouter.'
+              : 'Voix off pro générée pour toute la vidéo. Lancez la lecture pour découvrir le rendu.'
+          );
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') {
+          onNotify('Génération de la voix off interrompue.');
+        } else {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Erreur lors de la synthèse vocale. Veuillez réessayer.';
+          setSynthError(msg);
+          onNotify(msg);
+        }
+      } finally {
+        synthAbortRef.current = null;
+        setSynthesizingSceneId(null);
+        setIsSynthesizingAll(false);
+        setSynthProgress(null);
+      }
+    },
+    [
+      isExporting,
+      isSynthesizingAll,
+      onNotify,
+      onSaveSceneVoice,
+      sceneScripts,
+      scenes,
+      stopPreviewPlayback,
+      synthesizingSceneId,
+      voicePersona,
+    ]
+  );
+
+  // Auto-generate all 8 scenes with the dynamic voice (Fenrir) ONLY when user has no recordings yet
+  useEffect(() => {
+    if (!sceneVoicesLoaded || autoFenrirTriggeredRef.current) return;
+    if (recordedSceneCount > 0) {
+      autoFenrirTriggeredRef.current = true;
+      return;
+    }
+    const allFenrirReady = scenes.every((sc) =>
+      sceneVoices[sc.id]?.fileName?.toLowerCase().includes('fenrir')
+    );
+    let alreadyDone = false;
+    try {
+      alreadyDone = window.localStorage.getItem(AUTO_FENRIR_VOICE_KEY) === 'done';
+    } catch {
+      alreadyDone = false;
+    }
+    if (allFenrirReady || alreadyDone) {
+      autoFenrirTriggeredRef.current = true;
+      return;
+    }
+    autoFenrirTriggeredRef.current = true;
+    setVoicePersona('Fenrir');
+    void handleSynthesizeAllScenes('Fenrir');
+  }, [handleSynthesizeAllScenes, recordedSceneCount, sceneVoices, sceneVoicesLoaded, scenes]);
 
   const handleToggleSingleSceneAudio = useCallback(
     (sceneId: string) => {
@@ -509,10 +1060,6 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   );
 
   const handleStartSceneMic = async (sceneId: string) => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      onNotify('L’enregistrement micro n’est pas disponible. Vous pouvez importer un audio.');
-      return;
-    }
     stopPreviewPlayback();
     // Jump preview directly to that page while recording
     const sc = scenes.find((s) => s.id === sceneId);
@@ -522,40 +1069,36 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       drawFrame(p);
     }
     setExpandedSceneId(sceneId);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      sceneMicChunksRef.current = [];
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) sceneMicChunksRef.current.push(ev.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(sceneMicChunksRef.current, { type: rec.mimeType || 'audio/webm' });
-        stream.getTracks().forEach((t) => t.stop());
-        if (sceneMicTimerRef.current) {
-          window.clearInterval(sceneMicTimerRef.current);
-          sceneMicTimerRef.current = null;
-        }
+    setSceneMicSeconds(0);
+    setMicLevel(0);
+
+    const session = await startMicRecording({
+      onTick: (sec) => setSceneMicSeconds(sec),
+      onLevel: (lvl) => setMicLevel(lvl),
+      onError: (msg) => {
+        sceneMicSessionRef.current = null;
         setRecordingSceneId(null);
         setSceneMicSeconds(0);
-        if (blob.size > 0) {
-          onSaveSceneVoice(sceneId, blob, `lecture-${sceneId}.webm`);
-        }
-      };
-      sceneMicRecorderRef.current = rec;
-      rec.start();
+        setMicLevel(0);
+        onNotify(msg);
+      },
+      onComplete: ({ blob, ext, durationSec }) => {
+        sceneMicSessionRef.current = null;
+        setRecordingSceneId(null);
+        setSceneMicSeconds(0);
+        setMicLevel(0);
+        onSaveSceneVoice(sceneId, blob, `lecture-${sceneId}.${ext}`, durationSec);
+      },
+    });
+
+    if (session) {
+      sceneMicSessionRef.current = session;
       setRecordingSceneId(sceneId);
-      setSceneMicSeconds(0);
-      sceneMicTimerRef.current = window.setInterval(() => setSceneMicSeconds((v) => v + 1), 1000);
-    } catch {
-      onNotify('Micro inaccessible. Autorisez le micro ou importez votre fichier vocal.');
     }
   };
 
   const handleStopSceneMic = () => {
-    if (sceneMicRecorderRef.current && sceneMicRecorderRef.current.state !== 'inactive') {
-      sceneMicRecorderRef.current.stop();
-    }
+    sceneMicSessionRef.current?.stop();
   };
 
   const handleSceneAudioFile = (file: File | undefined) => {
@@ -579,39 +1122,81 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       const startP = fromProgress !== undefined ? fromProgress : progress >= 0.99 ? 0 : progress;
       setProgress(startP);
       setIsPlaying(true);
-      const startOffsetMs = startP * effectiveDuration * 1000;
+      const startOffsetSec = startP * effectiveDuration;
+      const startOffsetMs = startOffsetSec * 1000;
       playStartTimeRef.current = performance.now() - startOffsetMs;
       activeSceneIdPlayingRef.current = null;
       if (activeSceneAudioRef.current) {
         activeSceneAudioRef.current.pause();
         activeSceneAudioRef.current = null;
       }
+      if (openingLiveSourceRef.current) {
+        try {
+          openingLiveSourceRef.current.stop();
+        } catch {
+          // ignore
+        }
+        openingLiveSourceRef.current = null;
+      }
+
+      // Immediately sync the muted Opening 106 <video> to the starting timestamp
+      syncOpeningVideoToProgress(startP, true);
+
+      // Prepare shared preview AudioContext + broadcast voice mastering bus
+      let previewCtx: AudioContext | null = null;
+      const hasOpeningLiveAudio = Boolean(openingLiveWindow && openingLiveAudioArrayBufRef.current);
+      if (
+        hasSceneVoices ||
+        voiceNoteUrl ||
+        hasOpeningLiveAudio ||
+        (musicTrack !== 'none' && musicVolume > 0)
+      ) {
+        try {
+          if (!previewAudioCtxRef.current || previewAudioCtxRef.current.state === 'closed') {
+            previewAudioCtxRef.current = new AudioContext();
+            previewVoiceBusRef.current = null;
+            openingLiveAudioBufferRef.current = null;
+          }
+          previewCtx = previewAudioCtxRef.current;
+          if (previewCtx.state === 'suspended') {
+            void previewCtx.resume();
+          }
+          if (!previewVoiceBusRef.current) {
+            previewVoiceBusRef.current = createVoiceMasteringBus(previewCtx, previewCtx.destination);
+          }
+        } catch {
+          previewCtx = null;
+        }
+      }
 
       // Sync preview global voice note ONLY if no per-scene recordings exist
       if (!hasSceneVoices && voiceNoteUrl && previewAudioRef.current) {
         const audioEl = previewAudioRef.current;
-        audioEl.currentTime = Math.min(startP * effectiveDuration, voiceDuration || 0);
+        audioEl.currentTime = Math.min(startOffsetSec, voiceDuration || 0);
         audioEl.play().catch(() => {});
       }
 
-      // Start selected background music during preview
-      if (musicTrack !== 'none' && musicVolume > 0) {
+      // Start selected background music with exact automatic ducking around spoken passages & live "106!" chant
+      if (musicTrack !== 'none' && musicVolume > 0 && previewCtx) {
         try {
-          if (!previewAudioCtxRef.current || previewAudioCtxRef.current.state === 'closed') {
-            previewAudioCtxRef.current = new AudioContext();
-          }
-          const ctx = previewAudioCtxRef.current;
-          if (ctx.state === 'suspended') {
-            void ctx.resume();
-          }
           if (ambientStopRef.current) ambientStopRef.current();
+          const remainingSec = Math.max(1, effectiveDuration - startOffsetSec);
+          const relativeWindows: VoiceDuckWindow[] = voiceDuckWindows
+            .map((w) => ({
+              startSec: w.startSec - startOffsetSec,
+              endSec: w.endSec - startOffsetSec,
+            }))
+            .filter((w) => w.endSec > 0.05 && w.startSec < remainingSec);
+
           ambientStopRef.current = startBackgroundMusic({
-            ctx,
-            destination: ctx.destination,
+            ctx: previewCtx,
+            destination: previewCtx.destination,
             trackId: musicTrack,
-            durationSec: Math.max(1, effectiveDuration * (1 - startP)),
+            durationSec: remainingSec,
             volumePercent: musicVolume,
-            duckForVoice: hasSceneVoices || Boolean(voiceNoteUrl),
+            duckForVoice: hasSceneVoices || Boolean(voiceNoteUrl) || Boolean(openingLiveWindow),
+            voiceWindows: relativeWindows,
+            startOffsetSec,
             customMusicBuffer,
           });
         } catch {
@@ -619,30 +1204,77 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         }
       }
 
+      // Schedule the live "106! 106!" chanting video audio so it cuts through vibrantly
+      if (previewCtx && hasOpeningLiveAudio) {
+        const ctxForLive = previewCtx;
+        const expectedStartWall = playStartTimeRef.current;
+        void scheduleOpeningLiveAudio(
+          ctxForLive,
+          ctxForLive.destination,
+          startOffsetSec,
+          ctxForLive.currentTime,
+          true
+        ).then((src) => {
+          if (!src) return;
+          // If playback was paused or restarted while decoding, stop immediately
+          if (playStartTimeRef.current !== expectedStartWall || rafRef.current === null) {
+            try {
+              src.stop();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          openingLiveSourceRef.current = src;
+        });
+      }
+
+      let currentVisualSceneId: string | null = null;
+
       const tick = (now: number) => {
         const elapsedSec = (now - playStartTimeRef.current) / 1000;
         const norm = Math.min(1, elapsedSec / effectiveDuration);
+        syncOpeningVideoToProgress(norm, true);
         setProgress(norm);
         drawFrame(norm);
 
-        // Per-scene synchronized voice reading during preview
+        // Per-scene synchronized voice reading during preview (exact VOICE_LEAD_IN_SEC alignment)
         if (hasSceneVoices) {
           const activeSc =
             scenes.find((s) => norm >= s.start && norm <= s.end) ?? scenes[scenes.length - 1];
-          if (activeSc.id !== activeSceneIdPlayingRef.current) {
+
+          // Stop previous scene's audio immediately upon crossing into a new scene
+          if (activeSc.id !== currentVisualSceneId) {
+            currentVisualSceneId = activeSc.id;
             if (activeSceneAudioRef.current) {
               activeSceneAudioRef.current.pause();
               activeSceneAudioRef.current = null;
             }
-            activeSceneIdPlayingRef.current = activeSc.id;
+          }
+
+          if (activeSc.id !== activeSceneIdPlayingRef.current) {
             const clip = sceneVoices[activeSc.id];
-            if (clip) {
-              const el = new Audio(clip.url);
-              const offsetInScene = Math.max(0, elapsedSec - activeSc.start * effectiveDuration);
-              if (offsetInScene < Math.max(0.2, clip.durationSec - 0.1)) {
-                el.currentTime = offsetInScene;
-                el.play().catch(() => {});
-                activeSceneAudioRef.current = el;
+            if (!clip) {
+              activeSceneIdPlayingRef.current = activeSc.id;
+            } else {
+              const clipStartSec = activeSc.start * effectiveDuration + VOICE_LEAD_IN_SEC;
+              if (elapsedSec >= clipStartSec) {
+                activeSceneIdPlayingRef.current = activeSc.id;
+                const offsetInClip = Math.max(0, elapsedSec - clipStartSec);
+                if (offsetInClip < Math.max(0.2, clip.durationSec - 0.1)) {
+                  const el = new Audio(clip.url);
+                  el.currentTime = offsetInClip;
+                  if (previewCtx && previewVoiceBusRef.current) {
+                    try {
+                      const srcNode = previewCtx.createMediaElementSource(el);
+                      srcNode.connect(previewVoiceBusRef.current);
+                    } catch {
+                      // Fall back to direct playback
+                    }
+                  }
+                  el.play().catch(() => {});
+                  activeSceneAudioRef.current = el;
+                }
               }
             }
           }
@@ -662,12 +1294,16 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       hasSceneVoices,
       scenes,
       sceneVoices,
+      voiceDuckWindows,
+      openingLiveWindow,
       voiceNoteUrl,
       voiceDuration,
       musicTrack,
       musicVolume,
       customMusicBuffer,
       drawFrame,
+      syncOpeningVideoToProgress,
+      scheduleOpeningLiveAudio,
       stopAudition,
       stopSingleScenePreview,
       stopPreviewPlayback,
@@ -687,6 +1323,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     if (isExporting) return;
     stopPreviewPlayback();
     setProgress(0);
+    syncOpeningVideoToProgress(0, false);
     drawFrame(0);
     startPreviewPlayback(0);
   };
@@ -695,6 +1332,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     if (isExporting) return;
     const clamped = Math.max(0, Math.min(1, nextNorm));
     setProgress(clamped);
+    syncOpeningVideoToProgress(clamped, isPlaying);
     drawFrame(clamped);
     if (isPlaying) {
       startPreviewPlayback(clamped);
@@ -715,44 +1353,35 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   };
 
   const handleStartMic = async () => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      onNotify('L’enregistrement micro n’est pas disponible sur ce navigateur.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      micChunksRef.current = [];
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) micChunksRef.current.push(ev.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(micChunksRef.current, { type: rec.mimeType || 'audio/webm' });
-        stream.getTracks().forEach((t) => t.stop());
-        if (micTimerRef.current) {
-          window.clearInterval(micTimerRef.current);
-          micTimerRef.current = null;
-        }
+    stopPreviewPlayback();
+    setMicSeconds(0);
+    setMicLevel(0);
+    const session = await startMicRecording({
+      onTick: (sec) => setMicSeconds(sec),
+      onLevel: (lvl) => setMicLevel(lvl),
+      onError: (msg) => {
+        micSessionRef.current = null;
         setIsRecordingMic(false);
         setMicSeconds(0);
-        if (blob.size > 0) {
-          onSaveVoiceNote(blob, `note-vocale-tidiane-${new Date().toISOString().slice(0, 10)}.webm`);
-        }
-      };
-      micRecorderRef.current = rec;
-      rec.start();
+        setMicLevel(0);
+        onNotify(msg);
+      },
+      onComplete: ({ blob, ext }) => {
+        micSessionRef.current = null;
+        setIsRecordingMic(false);
+        setMicSeconds(0);
+        setMicLevel(0);
+        onSaveVoiceNote(blob, `note-vocale-tidiane-${new Date().toISOString().slice(0, 10)}.${ext}`);
+      },
+    });
+    if (session) {
+      micSessionRef.current = session;
       setIsRecordingMic(true);
-      setMicSeconds(0);
-      micTimerRef.current = window.setInterval(() => setMicSeconds((s) => s + 1), 1000);
-    } catch {
-      onNotify('Micro inaccessible. Vous pouvez glisser-déposer votre fichier vocal.');
     }
   };
 
   const handleStopMic = () => {
-    if (micRecorderRef.current && micRecorderRef.current.state !== 'inactive') {
-      micRecorderRef.current.stop();
-    }
+    micSessionRef.current?.stop();
   };
 
   // Real client-side HD Video Export using Canvas captureStream + MediaRecorder + Web Audio mux
@@ -777,18 +1406,42 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
     let audioCtx: AudioContext | null = null;
+    let exportDest: MediaStreamAudioDestinationNode | null = null;
     let voiceSource: AudioBufferSourceNode | null = null;
-    const scheduledSceneSources: { source: AudioBufferSourceNode; offsetSec: number }[] = [];
+    let openingLiveExportSource: AudioBufferSourceNode | null = null;
+    const scheduledSceneSources: {
+      source: AudioBufferSourceNode;
+      offsetSec: number;
+      playDur: number;
+    }[] = [];
     let stopAmbient: (() => void) | null = null;
 
+    // Pre-park Opening 106 video at 0s so entry into the live chanting clip is instant
+    if (openingVideoRef.current) {
+      try {
+        openingVideoRef.current.pause();
+        openingVideoRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+
     const hasMusic = musicTrack !== 'none' && musicVolume > 0;
-    if (hasSceneVoices || voiceNoteUrl || hasMusic) {
+    const hasOpeningLive = Boolean(openingLiveWindow && openingLiveAudioArrayBufRef.current);
+    if (hasSceneVoices || voiceNoteUrl || hasMusic || hasOpeningLive) {
       try {
         audioCtx = new AudioContext();
-        const dest = audioCtx.createMediaStreamDestination();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+        exportDest = audioCtx.createMediaStreamDestination();
+
+        // Shared broadcast voice mastering bus (rumble filter + vocal presence + leveling)
+        const voiceBus = createVoiceMasteringBus(audioCtx, exportDest);
+        const exportVoiceWindows: VoiceDuckWindow[] = [];
 
         if (hasSceneVoices) {
-          // Decode & queue every recorded scene reading aligned to its scene start
+          // Decode & align every recorded scene reading inside its exact scene window
           for (const sc of scenes) {
             const clip = sceneVoices[sc.id];
             if (!clip) continue;
@@ -797,14 +1450,21 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               const decoded = await audioCtx.decodeAudioData(buf);
               const src = audioCtx.createBufferSource();
               src.buffer = decoded;
-              const gain = audioCtx.createGain();
-              gain.gain.value = 1.0;
-              src.connect(gain);
-              gain.connect(dest);
+              src.connect(voiceBus);
+              const offsetSec = sc.start * effectiveDuration + VOICE_LEAD_IN_SEC;
+              const maxAllowedDur = Math.max(0.2, sc.end * effectiveDuration - offsetSec - 0.08);
+              const playDur = Math.min(decoded.duration, maxAllowedDur);
               scheduledSceneSources.push({
                 source: src,
-                offsetSec: sc.start * effectiveDuration + 0.12,
+                offsetSec,
+                playDur,
               });
+              if (playDur > 0.15) {
+                exportVoiceWindows.push({
+                  startSec: offsetSec,
+                  endSec: offsetSec + playDur,
+                });
+              }
             } catch {
               // Skip unreadable clip
             }
@@ -815,10 +1475,18 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           const decoded = await audioCtx.decodeAudioData(buf);
           voiceSource = audioCtx.createBufferSource();
           voiceSource.buffer = decoded;
-          const voiceGain = audioCtx.createGain();
-          voiceGain.gain.value = 1.0;
-          voiceSource.connect(voiceGain);
-          voiceGain.connect(dest);
+          voiceSource.connect(voiceBus);
+          exportVoiceWindows.push({
+            startSec: 0,
+            endSec: Math.min(effectiveDuration, decoded.duration),
+          });
+        }
+
+        if (openingLiveWindow) {
+          exportVoiceWindows.push({
+            startSec: openingLiveWindow.startSec,
+            endSec: openingLiveWindow.endSec,
+          });
         }
 
         if (hasMusic) {
@@ -830,16 +1498,28 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           }
           stopAmbient = startBackgroundMusic({
             ctx: audioCtx,
-            destination: dest,
+            destination: exportDest,
             trackId: musicTrack,
             durationSec: effectiveDuration,
             volumePercent: musicVolume,
-            duckForVoice: hasSceneVoices || Boolean(voiceNoteUrl),
+            duckForVoice: hasSceneVoices || Boolean(voiceNoteUrl) || Boolean(openingLiveWindow),
+            voiceWindows: exportVoiceWindows,
+            startOffsetSec: 0,
             customMusicBuffer: exportCustomBuf,
           });
         }
 
-        tracks.push(...dest.stream.getAudioTracks());
+        if (hasOpeningLive) {
+          openingLiveExportSource = await scheduleOpeningLiveAudio(
+            audioCtx,
+            exportDest,
+            0,
+            audioCtx.currentTime,
+            false
+          );
+        }
+
+        tracks.push(...exportDest.stream.getAudioTracks());
       } catch {
         // Proceed with video-only export if audio decoding fails
       }
@@ -878,10 +1558,11 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     drawFrame(0);
     recorder.start(100);
     const audioStartAt = audioCtx?.currentTime ?? 0;
+
     if (scheduledSceneSources.length > 0) {
       for (const item of scheduledSceneSources) {
         try {
-          item.source.start(audioStartAt + item.offsetSec);
+          item.source.start(audioStartAt + item.offsetSec, 0, item.playDur);
         } catch {
           // ignore
         }
@@ -903,6 +1584,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         }
         const elapsedSec = (now - exportStart) / 1000;
         const norm = Math.min(1, elapsedSec / effectiveDuration);
+        syncOpeningVideoToProgress(norm, true);
         drawFrame(norm);
         setProgress(norm);
         setExportProgress(Math.round(norm * 100));
@@ -919,7 +1601,17 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     if (recorder.state !== 'inactive') {
       recorder.stop();
     }
+    if (openingVideoRef.current && !openingVideoRef.current.paused) {
+      openingVideoRef.current.pause();
+    }
     if (stopAmbient) stopAmbient();
+    if (openingLiveExportSource) {
+      try {
+        openingLiveExportSource.stop();
+      } catch {
+        // ignore
+      }
+    }
     for (const item of scheduledSceneSources) {
       try {
         item.source.stop();
@@ -1018,6 +1710,37 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       {/* Hidden preview audio track synced during playback */}
       {voiceNoteUrl && <audio ref={previewAudioRef} src={voiceNoteUrl} preload="auto" />}
 
+      {/* Hidden muted Opening 106 live video element drawn smoothly into the HD canvas */}
+      <video
+        ref={openingVideoRef}
+        src={OPENING_106_VIDEO_URL}
+        muted
+        playsInline
+        preload="auto"
+        crossOrigin="anonymous"
+        aria-hidden="true"
+        onSeeked={() => {
+          if (!isPlaying && !isExporting) {
+            drawFrame(progress);
+          }
+        }}
+        onLoadedData={() => {
+          assetsRef.current.openingVideoEl = openingVideoRef.current;
+          if (!isPlaying && !isExporting) {
+            drawFrame(progress);
+          }
+        }}
+        style={{
+          position: 'fixed',
+          left: -9999,
+          top: -9999,
+          width: 16,
+          height: 9,
+          opacity: 0,
+          pointerEvents: 'none',
+        }}
+      />
+
       {/* Left Video Settings Sidebar */}
       <aside className="flex flex-col h-full bg-[#FAF9F6] border-r border-[#E4E0D8] lg:overflow-hidden">
         <div className="flex-1 overflow-y-auto studio-scroll px-5 py-5 space-y-6">
@@ -1026,9 +1749,333 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               Vidéo de campagne
             </h1>
             <p className="text-xs text-[#6B665D] leading-relaxed">
-              Une vidéo animée prête à partager sur WhatsApp, Instagram Reels ou TikTok, avec votre parcours en {journeySlidesToUse.length} photos, votre hommage à la 106, votre logo et votre note vocale.
+              Une vidéo animée prête à partager sur WhatsApp, Instagram Reels ou TikTok : ouverture dédiée à la Promotion 106 ({OPENING_106_SLIDES.length} photos + vidéo live « 106 ! »), votre mot d’ouverture vocal, parcours en {journeySlidesToUse.length} photos et programme interactif.
             </p>
           </div>
+
+          {/* Section d'ouverture · La 106 + Enregistrement direct du discours d'ouverture */}
+          {(() => {
+            const openingScene = scenes.find((sc) => sc.id === 'opening_106');
+            const openingScript = sceneScripts.find((item) => item.id === 'opening_106');
+            const openingClip = sceneVoices['opening_106'];
+            const priorIntroClip = sceneVoices['intro'];
+            const isRecOpening = recordingSceneId === 'opening_106';
+            const isPreviewingOpening = playingScenePreviewId === 'opening_106';
+
+            const openingSpan = openingScene ? openingScene.end - openingScene.start : 0.25;
+            const photoZoneSpan = openingSpan * openingPhotoSplit;
+            const perPhotoSpan = photoZoneSpan / Math.max(1, OPENING_106_SLIDES.length);
+            const liveVideoStartNorm = openingScene
+              ? openingScene.start + photoZoneSpan + openingSpan * 0.05
+              : 0.18;
+            const isOnLiveVideo =
+              Boolean(openingScene) &&
+              progress >= (openingScene?.start ?? 0) + photoZoneSpan &&
+              progress <= (openingScene?.end ?? 0);
+
+            return (
+              <section className="rounded-lg border border-[#C9A86A] bg-[#FFFEFA] p-3.5 space-y-3 shadow-2xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#112545]">
+                    <Video className="w-3.5 h-3.5 text-[#B58B3E]" />
+                    Section d’ouverture · La 106
+                  </span>
+                  <span className="text-[10.5px] font-semibold text-[#8B6B28]">
+                    {OPENING_106_SLIDES.length} photos + Vidéo live
+                  </span>
+                </div>
+
+                {/* Clickable gallery of the 7 opening 106 photos + live chanting video */}
+                <div className="grid grid-cols-4 gap-1.5">
+                  {OPENING_106_SLIDES.map((slide, idx) => {
+                    const jumpNorm = openingScene
+                      ? openingScene.start + idx * perPhotoSpan + perPhotoSpan * 0.45
+                      : 0.02;
+                    const isActivePhoto =
+                      Boolean(openingScene) &&
+                      progress >= (openingScene?.start ?? 0) + idx * perPhotoSpan &&
+                      progress < (openingScene?.start ?? 0) + (idx + 1) * perPhotoSpan;
+
+                    return (
+                      <button
+                        key={slide.id}
+                        type="button"
+                        disabled={isExporting}
+                        title={`${slide.badge} · ${slide.caption}`}
+                        onClick={() => handleScrub(jumpNorm)}
+                        className={`relative aspect-[4/3] overflow-hidden rounded border transition-all cursor-pointer ${
+                          isActivePhoto
+                            ? 'border-[#112545] ring-2 ring-[#B58B3E]'
+                            : 'border-[#DCD7CD] opacity-85 hover:opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={slide.src}
+                          alt={slide.badge}
+                          className="w-full h-full object-cover"
+                          style={{ objectPosition: `${slide.offsetX}% ${slide.offsetY}%` }}
+                        />
+                        <span className="absolute bottom-0 inset-x-0 bg-[#0D1C34]/75 text-[9px] font-semibold text-white text-center leading-tight py-0.5 tabular-nums">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {/* 8th tile: Live "106!" chanting video */}
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    title="Vidéo live · La 106 en chœur (son original conservé)"
+                    onClick={() => handleScrub(liveVideoStartNorm)}
+                    className={`relative aspect-[4/3] overflow-hidden rounded border transition-all cursor-pointer ${
+                      isOnLiveVideo
+                        ? 'border-[#112545] ring-2 ring-[#B58B3E]'
+                        : 'border-[#B58B3E]/70 opacity-95 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={OPENING_106_POSTER_URL}
+                      alt="Vidéo live Promotion 106"
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute inset-0 bg-[#0B172A]/35 flex items-center justify-center">
+                      <Play className="w-3.5 h-3.5 text-[#F2D594] fill-current drop-shadow" />
+                    </span>
+                    <span className="absolute bottom-0 inset-x-0 bg-[#B58B3E] text-[8.5px] font-bold text-[#0B172A] text-center leading-tight py-0.5">
+                      LIVE 106
+                    </span>
+                  </button>
+                </div>
+
+                {/* Direct Discours d'ouverture voice recording box synced onto opening_106 */}
+                <div className="rounded-md border border-[#E5DEC9] bg-[#FAF8F2] p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => {
+                        if (openingScene) handleScrub(openingScene.start + 0.01);
+                      }}
+                      className="text-left cursor-pointer"
+                    >
+                      <div className="text-[11.5px] font-semibold text-[#112545]">
+                        Discours d’ouverture · Calé sur la section 106
+                      </div>
+                      <div className="text-[10px] text-[#6B665D]">
+                        {openingClip
+                          ? `Calé (${formatSeconds(openingClip.durationSec)}) · les 7 photos suivent votre voix avant la vidéo live « 106 ! »`
+                          : 'Votre voix accompagne les 7 photos 106, puis laisse vibrer la vidéo live « 106 ! »'}
+                      </div>
+                    </button>
+                  </div>
+
+                  {openingScript && (
+                    <p className="text-[11px] italic leading-relaxed text-[#2C2924] font-serif">
+                      « {openingScript.script} »
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={
+                        isExporting ||
+                        isSynthesizingAll ||
+                        synthesizingSceneId !== null ||
+                        (recordingSceneId !== null && !isRecOpening)
+                      }
+                      onClick={() =>
+                        isRecOpening ? handleStopSceneMic() : handleStartSceneMic('opening_106')
+                      }
+                      className={`flex-1 py-2 px-3 inline-flex items-center justify-center gap-1.5 text-[11.5px] font-semibold rounded-md border transition-colors cursor-pointer disabled:opacity-50 ${
+                        isRecOpening
+                          ? 'bg-[#7D2E2E] text-white border-[#7D2E2E]'
+                          : 'bg-[#112545] text-white border-[#112545] hover:bg-[#1A3561]'
+                      }`}
+                    >
+                      {isRecOpening ? (
+                        <>
+                          <Square className="w-3 h-3 fill-current" />
+                          <span className="tabular-nums">
+                            Arrêter ({formatSeconds(sceneMicSeconds)})
+                          </span>
+                          <span className="inline-flex items-end gap-[2px] h-3 ml-1" aria-hidden="true">
+                            {[0.45, 0.85, 0.65, 1.0].map((mult, idx) => (
+                              <span
+                                key={idx}
+                                className="w-[2.5px] rounded-full bg-white transition-all duration-75"
+                                style={{
+                                  height: `${Math.max(25, Math.min(100, Math.round((0.18 + micLevel * mult) * 100)))}%`,
+                                }}
+                              />
+                            ))}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Mic className="w-3.5 h-3.5 text-[#E4C582]" />
+                          <span>
+                            {openingClip
+                              ? 'Réenregistrer mon discours d’ouverture'
+                              : 'Enregistrer mon discours d’ouverture'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    {openingClip && !isRecOpening && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isExporting}
+                          onClick={() => handleToggleSingleSceneAudio('opening_106')}
+                          className="py-2 px-2.5 inline-flex items-center gap-1 text-[11px] font-semibold rounded-md border border-[#DCD7CD] bg-white text-[#112545] hover:border-[#112545] cursor-pointer"
+                        >
+                          {isPreviewingOpening ? (
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                          )}
+                          <span>{isPreviewingOpening ? 'Stop' : 'Écouter'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isExporting}
+                          onClick={() => onRemoveSceneVoice('opening_106')}
+                          title="Supprimer le discours d’ouverture"
+                          className="py-2 px-2 inline-flex items-center justify-center rounded-md border border-[#E6D4D4] bg-white text-[#7D2E2E] hover:bg-[#FAF3F3] cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  {!openingClip && priorIntroClip && !isRecOpening && (
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => {
+                        onSaveSceneVoice(
+                          'opening_106',
+                          priorIntroClip.blob,
+                          priorIntroClip.fileName,
+                          priorIntroClip.durationSec,
+                          true
+                        );
+                        onRemoveSceneVoice('intro');
+                        setSyncToVoice(true);
+                        onNotify('Votre discours d’ouverture est maintenant calé sur la section 106.');
+                      }}
+                      className="w-full py-1.5 px-2.5 text-[11px] font-semibold text-[#112545] bg-white border border-[#C9A86A] hover:bg-[#F5EFE0] rounded-md transition-colors cursor-pointer"
+                    >
+                      Caler ma prise déjà enregistrée ({formatSeconds(priorIntroClip.durationSec)}) ici
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-[10.5px] text-[#5C5850] leading-relaxed">
+                  Le son live <strong className="text-[#112545]">« 106 ! 106 ! »</strong> s’enchaîne automatiquement juste à la fin de votre discours, avec la musique abaissée pour le laisser vibrer.
+                </p>
+              </section>
+            );
+          })()}
+
+          {/* Voix off humaine studio — immédiatement visible en haut du panneau */}
+          <section className="rounded-lg border border-[#D8CEBA] bg-white p-3.5 space-y-2.5 shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#112545]">
+                <Sparkles className="w-3.5 h-3.5 text-[#B58B3E]" />
+                Synthèse vocale studio
+              </span>
+              <span className="text-[11px] font-semibold tabular-nums text-[#8B6B28]">
+                {recordedSceneCount} / {scenes.length} prêtes
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {VOICEOVER_PROFILES.map((profile) => {
+                const selected = voicePersona === profile.id;
+                return (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    disabled={isExporting || isSynthesizingAll || synthesizingSceneId !== null}
+                    onClick={() => setVoicePersona(profile.id)}
+                    className={`text-left px-2.5 py-2 rounded-md border transition-colors cursor-pointer disabled:opacity-60 ${
+                      selected
+                        ? 'bg-[#112545] text-white border-[#112545]'
+                        : 'bg-[#FAF9F6] text-[#1C1A17] border-[#E4E0D8] hover:border-[#112545]'
+                    }`}
+                  >
+                    <div className="text-[11.5px] font-semibold leading-tight">
+                      {profile.label}
+                    </div>
+                    <div
+                      className={`text-[10px] leading-snug mt-0.5 ${
+                        selected ? 'text-white/75' : 'text-[#6B665D]'
+                      }`}
+                    >
+                      {profile.description}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {synthError && !isSynthesizingAll && (
+              <div className="rounded-md border border-[#E5C6C6] bg-[#FDF6F6] px-2.5 py-2 text-[11px] leading-snug text-[#7D2E2E]">
+                {synthError}
+              </div>
+            )}
+
+            {isSynthesizingAll && synthProgress ? (
+              <div className="space-y-2 pt-0.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-[#112545]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B58B3E]" />
+                    Synthèse vocale en cours…
+                  </span>
+                  <span className="tabular-nums">
+                    {synthProgress.done} / {synthProgress.total}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-[#ECE7DC] overflow-hidden">
+                  <div
+                    className="h-full bg-[#B58B3E] transition-[width] duration-200"
+                    style={{
+                      width: `${Math.max(
+                        6,
+                        Math.round((synthProgress.done / Math.max(1, synthProgress.total)) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelSynthesis}
+                  className="w-full py-1.5 text-[11px] font-semibold text-[#7D2E2E] bg-white border border-[#E2D6D6] rounded-md hover:bg-[#FAF5F5] cursor-pointer"
+                >
+                  Annuler la génération
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isExporting || synthesizingSceneId !== null || recordingSceneId !== null}
+                onClick={() => void handleSynthesizeAllScenes()}
+                className="w-full py-2.5 px-3 inline-flex items-center justify-center gap-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] rounded-md transition-colors cursor-pointer disabled:opacity-55"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#E4C582]" />
+                <span>
+                  {recordedSceneCount === scenes.length
+                    ? 'Régénérer toute la voix off pro'
+                    : 'Générer toute la voix off pro'}
+                </span>
+              </button>
+            )}
+          </section>
 
           <hr className="border-[#E8E4DC]" />
 
@@ -1102,7 +2149,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
             {!(syncToVoice && (hasSceneVoices || (voiceNoteUrl && voiceDuration > 2))) && (
               <div className="grid grid-cols-3 gap-1 p-1 bg-[#EFECE5] rounded-lg">
-                {[30, 42, 56].map((sec) => (
+                {[92, 104, 120].map((sec) => (
                   <button
                     key={sec}
                     type="button"
@@ -1131,7 +2178,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               </h2>
               <span className="text-[11px] text-[#6B665D]">Cliquer pour voir</span>
             </div>
-            <div className="grid grid-cols-6 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {journeySlidesToUse.map((slide, idx) => {
                 const journeyScene = scenes.find((sc) => sc.id === 'journey');
                 const sliceSpan = journeyScene
@@ -1175,19 +2222,19 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
           <hr className="border-[#E8E4DC]" />
 
-          {/* Lire chaque page avec ma voix */}
+          {/* Détail narration par page & micro */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#6B665D]">
-                Lire chaque page
+                Narration par page
               </h2>
               <span className="text-[11px] font-semibold tabular-nums text-[#112545]">
-                {recordedSceneCount} / {scenes.length} enregistrées
+                {recordedSceneCount} / {scenes.length} prêtes
               </span>
             </div>
 
             <p className="text-[11px] text-[#6B665D] leading-relaxed">
-              Ouvrez une page ci dessous, lisez le texte proposé avec votre propre voix et enregistrez. La vidéo attend automatiquement la fin de votre lecture avant de passer à la page suivante.
+              Ouvrez une page ci-dessous pour relancer uniquement sa voix off studio, écouter le rendu ou enregistrer avec votre propre micro.
             </p>
 
             <input
@@ -1209,6 +2256,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                 const isExpanded = expandedSceneId === sc.id;
                 const isRec = recordingSceneId === sc.id;
                 const isPreviewing = playingScenePreviewId === sc.id;
+                const isSynthThis = synthesizingSceneId === sc.id;
 
                 return (
                   <div
@@ -1233,12 +2281,16 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                           {scriptObj.title}
                         </div>
                         <div className="text-[10.5px] text-[#6B665D] truncate">
-                          {clip
+                          {isSynthThis
+                            ? 'Synthèse de la voix off pro…'
+                            : clip
                             ? `Voix prête · ${formatSeconds(clip.durationSec)}`
                             : scriptObj.hint}
                         </div>
                       </div>
-                      {isExpanded ? (
+                      {isSynthThis ? (
+                        <Loader2 className="w-3.5 h-3.5 text-[#B58B3E] animate-spin shrink-0" />
+                      ) : isExpanded ? (
                         <ChevronUp className="w-3.5 h-3.5 text-[#6B665D] shrink-0" />
                       ) : (
                         <ChevronDown className="w-3.5 h-3.5 text-[#6B665D] shrink-0" />
@@ -1252,16 +2304,47 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                         </p>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {!isRec && (
+                            <button
+                              type="button"
+                              disabled={
+                                isExporting ||
+                                isSynthesizingAll ||
+                                (synthesizingSceneId !== null && !isSynthThis) ||
+                                recordingSceneId !== null
+                              }
+                              onClick={() => handleSynthesizeScene(sc.id)}
+                              className="flex-1 min-w-[115px] py-1.5 px-2.5 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold rounded-md border border-[#112545] bg-[#112545] text-white hover:bg-[#1A3561] transition-colors cursor-pointer disabled:opacity-55"
+                            >
+                              {isSynthThis ? (
+                                <>
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  <span>Création…</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Sparkles className="w-3 h-3 text-[#E4C582]" />
+                                  <span>Voix off pro</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
                           <button
                             type="button"
-                            disabled={isExporting || (recordingSceneId !== null && !isRec)}
+                            disabled={
+                              isExporting ||
+                              isSynthesizingAll ||
+                              synthesizingSceneId !== null ||
+                              (recordingSceneId !== null && !isRec)
+                            }
                             onClick={() =>
                               isRec ? handleStopSceneMic() : handleStartSceneMic(sc.id)
                             }
-                            className={`flex-1 min-w-[120px] py-1.5 px-2.5 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer disabled:opacity-50 ${
+                            className={`py-1.5 px-2.5 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold rounded-md border transition-colors cursor-pointer disabled:opacity-50 ${
                               isRec
-                                ? 'bg-[#7D2E2E] text-white border-[#7D2E2E]'
-                                : 'bg-[#112545] text-white border-[#112545] hover:bg-[#1A3561]'
+                                ? 'flex-1 bg-[#7D2E2E] text-white border-[#7D2E2E]'
+                                : 'bg-white text-[#112545] border-[#DCD7CD] hover:border-[#112545]'
                             }`}
                           >
                             {isRec ? (
@@ -1270,11 +2353,22 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                                 <span className="tabular-nums">
                                   Arrêter ({formatSeconds(sceneMicSeconds)})
                                 </span>
+                                <span className="inline-flex items-end gap-[2px] h-3 ml-1" aria-hidden="true">
+                                  {[0.45, 0.85, 0.65, 1.0].map((mult, idx) => (
+                                    <span
+                                      key={idx}
+                                      className="w-[2.5px] rounded-full bg-white transition-all duration-75"
+                                      style={{
+                                        height: `${Math.max(25, Math.min(100, Math.round((0.18 + micLevel * mult) * 100)))}%`,
+                                      }}
+                                    />
+                                  ))}
+                                </span>
                               </>
                             ) : (
                               <>
                                 <Mic className="w-3 h-3" />
-                                <span>{clip ? 'Réenregistrer' : 'Enregistrer ma voix'}</span>
+                                <span>Micro</span>
                               </>
                             )}
                           </button>
@@ -1431,6 +2525,17 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                       <Square className="w-3.5 h-3.5 fill-current" />
                       <span className="tabular-nums">
                         Arrêter ({formatSeconds(micSeconds)})
+                      </span>
+                      <span className="inline-flex items-end gap-[2px] h-3.5 ml-1" aria-hidden="true">
+                        {[0.45, 0.85, 0.65, 1.0].map((mult, idx) => (
+                          <span
+                            key={idx}
+                            className="w-[2.5px] rounded-full bg-white transition-all duration-75"
+                            style={{
+                              height: `${Math.max(25, Math.min(100, Math.round((0.18 + micLevel * mult) * 100)))}%`,
+                            }}
+                          />
+                        ))}
                       </span>
                     </>
                   ) : (
@@ -1632,9 +2737,9 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                     aria-label="Volume du son de fond"
                     className="w-full accent-[#112545] cursor-pointer"
                   />
-                  {voiceNoteUrl && (
-                    <p className="text-[10.5px] text-[#6B665D]">
-                      Le son baisse automatiquement quand votre voix est entendue.
+                  {(hasSceneVoices || voiceNoteUrl) && (
+                    <p className="text-[10.5px] text-[#6B665D] leading-relaxed">
+                      Mixage studio actif : la musique s’abaisse en douceur dès que vous parlez, puis remonte naturellement sur les séquences sans voix.
                     </p>
                   )}
                 </div>
@@ -1792,6 +2897,52 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             <span className="text-xs font-semibold tabular-nums text-[#3D3A34] min-w-[74px] text-right">
               {formatSeconds(progress * effectiveDuration)} / {formatSeconds(effectiveDuration)}
             </span>
+          </div>
+
+          {/* Direct Voice-Over Studio Strip visible right under the video player */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            {isSynthesizingAll && synthProgress ? (
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#112545]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B58B3E]" />
+                <span>
+                  Synthèse vocale dynamique ({synthProgress.done}/{synthProgress.total})…
+                </span>
+              </div>
+            ) : synthError ? (
+              <span className="text-[11px] font-medium text-[#7D2E2E] truncate max-w-[360px]">
+                {synthError}
+              </span>
+            ) : (
+              <span className="text-[11px] font-medium text-[#5C5850]">
+                {recordedSceneCount > 0
+                  ? `Voix off prête (${recordedSceneCount}/${scenes.length}) · Symphonie 106`
+                  : 'Voix off dynamique prête à être générée'}
+              </span>
+            )}
+
+            {isSynthesizingAll ? (
+              <button
+                type="button"
+                onClick={handleCancelSynthesis}
+                className="px-2.5 py-1 text-[11px] font-semibold text-[#7D2E2E] bg-white border border-[#E2D6D6] rounded-md hover:bg-[#FAF5F5] cursor-pointer"
+              >
+                Annuler
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={isExporting || synthesizingSceneId !== null || recordingSceneId !== null}
+                onClick={() => void handleSynthesizeAllScenes()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold text-white bg-[#112545] hover:bg-[#1A3561] rounded-md transition-colors cursor-pointer disabled:opacity-55"
+              >
+                <Sparkles className="w-3 h-3 text-[#E4C582]" />
+                <span>
+                  {recordedSceneCount === scenes.length
+                    ? 'Régénérer la voix off'
+                    : 'Générer la voix off'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </section>
