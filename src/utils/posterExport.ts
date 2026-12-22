@@ -675,7 +675,7 @@ export async function exportPosterToClickablePdf(
     const targetUrl =
       linkUrl && linkUrl.trim().length > 0
         ? linkUrl.trim()
-        : 'https://prosmed.vercel.app/programme-106';
+        : 'https://prosmed.vercel.app/promo-106';
 
     if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {
       const mmPerPxX = pdfW / width;

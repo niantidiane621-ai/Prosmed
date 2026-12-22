@@ -32,7 +32,7 @@ export const OBJECTIVES_CLOSING_SLOGAN =
 export const EXTERNAL_RELATIONS_VITRINE_QUOTE =
   'Les relations extérieures sont la vitrine de la PROSMED, notre image vers l’extérieur. Nous avons donc la lourde responsabilité de bien la choisir.';
 
-export const PUBLIC_PROGRAMME_URL = 'https://prosmed.vercel.app/programme-106';
+export const PUBLIC_PROGRAMME_URL = 'https://prosmed.vercel.app/promo-106';
 
 export function isPrivatePreviewHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
@@ -84,10 +84,11 @@ export function ensureInteractiveProgrammeUrl(raw: string): string {
       cleanPath.endsWith('/programme-prosmed.pdf') ||
       cleanPath.endsWith('/programme') ||
       cleanPath.endsWith('/programme-106') ||
+      cleanPath.endsWith('/promo-106') ||
       parsed.hash.toLowerCase() === '#programme';
 
     if (isRootOrPdfOrHashProgramme) {
-      return `${parsed.origin}/programme-106`;
+      return `${parsed.origin}/promo-106`;
     }
     return normalized;
   } catch {
@@ -101,7 +102,7 @@ export function buildVercelProgrammeUrl(
 ): string {
   const cleaned = (rawInput || '').trim();
   if (!cleaned) return '';
-  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/programme-106';
+  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/promo-106';
   // Extract subdomain / host cleanly whether user typed "mon-site", "mon-site.vercel.app", or full URL
   let host = cleaned
     .replace(/^https?:\/\//i, '')
@@ -132,7 +133,7 @@ export function getSafeProgrammeFallbackUrl(): string {
     !isPrivatePreviewHost(window.location.hostname) &&
     !window.location.hostname.toLowerCase().startsWith('ais-pre-')
   ) {
-    return `${window.location.origin}/programme-106`;
+    return `${window.location.origin}/promo-106`;
   }
   return PUBLIC_PROGRAMME_URL;
 }

@@ -1024,7 +1024,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
                       onChange('qrUrl', interactive);
                     }
                   }}
-                  placeholder="https://prosmed.vercel.app/programme-106"
+                  placeholder="https://prosmed.vercel.app/promo-106"
                   className="w-full px-3 py-2 text-xs bg-white border border-[#DCD7CD] rounded-lg focus:outline-none focus:border-[#112545]"
                 />
               </label>

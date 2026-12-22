@@ -134,6 +134,8 @@ function isProgrammeLocation(): boolean {
     pathname.endsWith('/programme') ||
     pathname === '/programme-106' ||
     pathname.endsWith('/programme-106') ||
+    pathname === '/promo-106' ||
+    pathname.endsWith('/promo-106') ||
     params.get('view') === 'programme'
   );
 }
