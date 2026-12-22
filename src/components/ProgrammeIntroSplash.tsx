@@ -22,14 +22,13 @@ interface ProgrammeIntroSplashProps {
   onComplete: () => void;
 }
 
-type SplashPhase = 'heartbeat' | 'verse' | '106' | 'exiting';
+type SplashPhase = 'heartbeat' | 'dedication' | 'exiting';
 
 const BEAT_PERIOD_MS = 940; // ~64 BPM — solemn, noble, deeply felt cardiac rhythm
 const TOTAL_HEARTBEATS = 6;
 const HEARTBEAT_PHASE_END_MS = BEAT_PERIOD_MS * TOTAL_HEARTBEATS + 380; // ~6020ms
-const VERSE_TO_106_MS = 8950;
-const EXIT_START_MS = 11450;
-const COMPLETE_MS = 12550;
+const EXIT_START_MS = 10400;
+const COMPLETE_MS = 11500;
 
 export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
   logoUrl,
@@ -102,10 +101,8 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
       let nextPhase: SplashPhase = 'heartbeat';
       if (elapsed >= EXIT_START_MS) {
         nextPhase = 'exiting';
-      } else if (elapsed >= VERSE_TO_106_MS) {
-        nextPhase = '106';
       } else if (elapsed >= HEARTBEAT_PHASE_END_MS) {
-        nextPhase = 'verse';
+        nextPhase = 'dedication';
       }
 
       if (nextPhase !== currentPhase) {
@@ -178,9 +175,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           const ecgOpacity =
             elapsed < HEARTBEAT_PHASE_END_MS
               ? Math.min(1, elapsed / 320)
-              : elapsed < VERSE_TO_106_MS
-                ? Math.max(0.32, 1 - (elapsed - HEARTBEAT_PHASE_END_MS) / 1400)
-                : Math.max(0, 0.32 * (1 - (elapsed - VERSE_TO_106_MS) / 900));
+              : Math.max(0.28, 1 - (elapsed - HEARTBEAT_PHASE_END_MS) / 1600);
 
           if (ecgOpacity > 0.005) {
             ctx.globalAlpha = ecgOpacity;
@@ -390,14 +385,12 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
 
       {/* Central Theatrical Stage */}
       <div className="relative z-10 w-full max-w-3xl flex flex-col items-center justify-center text-center">
-        {/* Stage 1 & 2 Emblem: Beating crimson heart core + live inner-heart ECG monitor + shockwave rings */}
+        {/* Beating crimson heart emblem + live inner-heart ECG monitor + shockwave ring */}
         <div
           className={`relative flex flex-col items-center transition-all duration-1000 ease-out ${
             phase === 'heartbeat'
               ? 'opacity-100 translate-y-0 scale-100'
-              : phase === 'verse'
-                ? 'opacity-90 -translate-y-3 scale-[0.76]'
-                : 'opacity-0 -translate-y-8 scale-[0.6] pointer-events-none absolute'
+              : 'opacity-92 -translate-y-2 scale-[0.82]'
           }`}
         >
           <div className="relative flex items-center justify-center">
@@ -415,113 +408,67 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
                 logoUrl={logoUrl}
                 primaryColor={primaryColor}
                 accentColor={accentColor}
-                size={156}
+                size={152}
                 inverted
                 heartbeatBump={phase === 'heartbeat' ? beatState.bump : 0}
                 ecgClockCycles={beatState.cycles}
               />
             </div>
           </div>
-
-          <div className="mt-5 text-[11px] sm:text-xs font-semibold tracking-[0.32em] uppercase text-white/80">
-            {associationName} · FMPOS UCAD
-          </div>
         </div>
 
-        {/* Live 60fps Canvas ECG Trace translating each heartbeat into a glowing P-QRS-T wave */}
+        {/* Live 60fps Canvas ECG Trace translating each heartbeat into a crisp P-QRS-T wave */}
         <div
           className={`w-full max-w-2xl transition-all duration-900 ease-out ${
-            phase === 'heartbeat'
-              ? 'mt-5 sm:mt-7 opacity-100'
-              : phase === 'verse'
-                ? 'mt-2 opacity-65'
-                : 'mt-0 h-0 opacity-0 overflow-hidden'
+            phase === 'heartbeat' ? 'mt-4 sm:mt-6 opacity-100' : 'mt-2 opacity-55'
           }`}
         >
           <canvas
             ref={canvasRef}
             aria-label="Tracé électrocardiogramme animé synchronisé avec les battements du cœur"
-            className="w-full h-[108px] sm:h-[132px] block"
+            className="w-full h-[96px] sm:h-[116px] block"
           />
-          {phase === 'heartbeat' && (
-            <p
-              className="mt-2 text-xs sm:text-sm italic text-white/65 tracking-wide transition-opacity duration-500"
-              style={{ fontFamily: displayFamily }}
-            >
-              {beatState.beatCount >= 3
-                ? 'Chaque battement porte notre promotion…'
-                : 'Écoutez le pouls de notre promotion…'}
-            </p>
-          )}
         </div>
 
-        {/* Stage 2: Poetic Climax — « Un cœur bat pour la 106 » */}
-        {phase === 'verse' && (
-          <div className="mt-3 flex flex-col items-center space-y-4 max-w-2xl px-2">
+        {/* Heartfelt Dedication blooming progressively across the 6 heartbeats & glowing through the climax */}
+        <div className="mt-3 sm:mt-4 flex flex-col items-center space-y-3.5 max-w-2xl px-3">
+          <p
+            className="animate-prosmed-rise text-lg sm:text-2xl italic leading-snug text-[#F8F5EE]"
+            style={{ fontFamily: displayFamily, textWrap: 'balance' }}
+          >
+            En réalité, mon cœur ne bat que pour toi, Altesse
+          </p>
+
+          {(beatState.beatCount >= 3 || phase !== 'heartbeat') && (
             <h2
-              className="animate-prosmed-verse font-semibold leading-[1.15] tracking-tight"
+              className="animate-prosmed-verse font-semibold leading-[1.12] tracking-tight"
               style={{
                 fontFamily: displayFamily,
-                fontSize: 'clamp(2rem, 6.2vw, 3.75rem)',
+                fontSize: 'clamp(2.25rem, 6.8vw, 4rem)',
                 background: `linear-gradient(180deg, #FFFDF7 0%, #F6E2B3 58%, ${accentColor} 100%)`,
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent',
-                textWrap: 'balance',
               }}
             >
-              Un cœur bat pour la 106
+              Je t’aime
             </h2>
+          )}
 
-            <div
-              className="animate-prosmed-rule w-32 h-px origin-center"
-              style={{ backgroundColor: accentColor }}
-            />
-
-            <p
-              className="animate-prosmed-rise text-base sm:text-xl italic text-[#F8F5EE]/90"
-              style={{ fontFamily: displayFamily }}
-            >
-              Deux mains sont tendues · Servir cette belle promo, mon seul programme
-            </p>
-          </div>
-        )}
-
-        {/* Stage 3: Monumental Golden 106 Reveal */}
-        {(phase === '106' || phase === 'exiting') && (
-          <div className="relative flex flex-col items-center text-center space-y-5 max-w-xl">
-            <div
-              className="animate-prosmed-rise text-[11px] sm:text-xs font-semibold tracking-[0.3em] uppercase"
-              style={{ color: accentColor }}
-            >
-              Promotion 2027 · FMPOS UCAD
-            </div>
-
-            <div
-              className="animate-prosmed-106 font-semibold leading-none select-none"
-              style={{
-                fontFamily: displayFamily,
-                fontSize: 'clamp(5rem, 17vw, 9.25rem)',
-                background: `linear-gradient(180deg, #FFFBF0 0%, ${accentColor} 100%)`,
-                WebkitBackgroundClip: 'text',
-                WebkitTextFillColor: 'transparent',
-              }}
-            >
-              106
-            </div>
-
-            <div
-              className="animate-prosmed-rule w-36 h-px origin-center"
-              style={{ backgroundColor: accentColor }}
-            />
-
-            <p
-              className="animate-prosmed-rise-slow text-lg sm:text-2xl italic text-[#F8F5EE]"
-              style={{ fontFamily: displayFamily }}
-            >
-              Faire rayonner la 106
-            </p>
-          </div>
-        )}
+          {(beatState.beatCount >= 5 || phase !== 'heartbeat') && (
+            <>
+              <div
+                className="animate-prosmed-rule w-28 h-px origin-center"
+                style={{ backgroundColor: accentColor }}
+              />
+              <p
+                className="animate-prosmed-rise text-lg sm:text-2xl italic text-[#FFF6E3] leading-snug"
+                style={{ fontFamily: displayFamily, textWrap: 'balance' }}
+              >
+                Tu es la reine de mon cœur ❤️
+              </p>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Clear tap prompt ONLY when browser autoplay suspended audio on cold visit */}
