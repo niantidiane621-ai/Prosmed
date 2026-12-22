@@ -32,6 +32,8 @@ export const OBJECTIVES_CLOSING_SLOGAN =
 export const EXTERNAL_RELATIONS_VITRINE_QUOTE =
   'Les relations extérieures sont la vitrine de la PROSMED, notre image vers l’extérieur. Nous avons donc la lourde responsabilité de bien la choisir.';
 
+export const PUBLIC_PROGRAMME_URL = 'https://prosmed.vercel.app/programme-106';
+
 export function isPrivatePreviewHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   return (
@@ -60,12 +62,7 @@ export function isUnreachableQrUrl(url: string): boolean {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
     const host = parsed.hostname.toLowerCase();
     if (host.includes('prosmed-programme.org')) return true;
-    if (isPrivatePreviewHost(host)) return true;
-    if (host.startsWith('ais-pre-')) {
-      const currentHost =
-        typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
-      if (currentHost !== host) return true;
-    }
+    if (isPrivatePreviewHost(host) || host.startsWith('ais-pre-')) return true;
     return false;
   } catch {
     return true;
@@ -86,10 +83,11 @@ export function ensureInteractiveProgrammeUrl(raw: string): string {
       cleanPath === '/index.html' ||
       cleanPath.endsWith('/programme-prosmed.pdf') ||
       cleanPath.endsWith('/programme') ||
+      cleanPath.endsWith('/programme-106') ||
       parsed.hash.toLowerCase() === '#programme';
 
     if (isRootOrPdfOrHashProgramme) {
-      return `${parsed.origin}/programme`;
+      return `${parsed.origin}/programme-106`;
     }
     return normalized;
   } catch {
@@ -103,7 +101,7 @@ export function buildVercelProgrammeUrl(
 ): string {
   const cleaned = (rawInput || '').trim();
   if (!cleaned) return '';
-  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/programme';
+  const suffix = target === 'pdf' ? '/programme-prosmed.pdf' : '/programme-106';
   // Extract subdomain / host cleanly whether user typed "mon-site", "mon-site.vercel.app", or full URL
   let host = cleaned
     .replace(/^https?:\/\//i, '')
@@ -126,17 +124,22 @@ export function getSafeProgrammeFallbackUrl(): string {
       : undefined;
   if (configuredPublic) {
     const interactive = ensureInteractiveProgrammeUrl(configuredPublic);
-    if (interactive) return interactive;
+    if (interactive && !isUnreachableQrUrl(interactive)) return interactive;
   }
-  if (typeof window !== 'undefined' && window.location.origin) {
-    return `${window.location.origin}/programme`;
+  if (
+    typeof window !== 'undefined' &&
+    window.location.origin &&
+    !isPrivatePreviewHost(window.location.hostname) &&
+    !window.location.hostname.toLowerCase().startsWith('ais-pre-')
+  ) {
+    return `${window.location.origin}/programme-106`;
   }
-  return '/programme';
+  return PUBLIC_PROGRAMME_URL;
 }
 
 export function resolveEffectiveQrUrl(raw: string | undefined): string {
   const interactive = ensureInteractiveProgrammeUrl(raw || '');
-  if (interactive) {
+  if (interactive && !isUnreachableQrUrl(interactive)) {
     try {
       const parsed = new URL(interactive);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -150,19 +153,7 @@ export function resolveEffectiveQrUrl(raw: string | undefined): string {
 }
 
 export function deriveSharedProgrammeUrl(): string {
-  if (typeof window === 'undefined' || !window.location.origin) {
-    return '/programme';
-  }
-  try {
-    const url = new URL(window.location.origin);
-    if (url.hostname.startsWith('ais-dev-')) {
-      url.hostname = url.hostname.replace(/^ais-dev-/, 'ais-pre-');
-      return `${url.origin}/programme`;
-    }
-    return `${url.origin}/programme`;
-  } catch {
-    return `${window.location.origin}/programme`;
-  }
+  return getSafeProgrammeFallbackUrl();
 }
 
 export const FORMAT_DIMENSIONS: Record<

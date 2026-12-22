@@ -73,16 +73,7 @@ function loadInitialState(): CampaignState {
   };
   const healQrUrl = (candidate: string | undefined): string => {
     const val = ensureInteractiveProgrammeUrl(candidate || '');
-    if (!val) return defaults.qrUrl;
-    if (typeof window !== 'undefined') {
-      const host = window.location.hostname;
-      if (!isPrivatePreviewHost(host) && isUnreachableQrUrl(val)) {
-        return `${window.location.origin}/programme`;
-      }
-      if (val.includes('prosmed-programme.org')) {
-        return `${window.location.origin}/programme`;
-      }
-    }
+    if (!val || isUnreachableQrUrl(val)) return defaults.qrUrl;
     return val;
   };
   try {
@@ -141,6 +132,8 @@ function isProgrammeLocation(): boolean {
     hash === '#programme' ||
     pathname === '/programme' ||
     pathname.endsWith('/programme') ||
+    pathname === '/programme-106' ||
+    pathname.endsWith('/programme-106') ||
     params.get('view') === 'programme'
   );
 }
@@ -971,22 +964,8 @@ export default function App() {
 
           <a
             href={resolveEffectiveQrUrl(state.qrUrl)}
-            target={
-              state.qrUrl && !isUnreachableQrUrl(state.qrUrl) ? '_blank' : undefined
-            }
-            rel={
-              state.qrUrl && !isUnreachableQrUrl(state.qrUrl)
-                ? 'noopener noreferrer'
-                : undefined
-            }
-            onClick={(e) => {
-              if (!state.qrUrl || isUnreachableQrUrl(state.qrUrl)) {
-                e.preventDefault();
-                setPngShareModal(false);
-                window.history.replaceState(null, '', '/programme');
-                setView('programme');
-              }
-            }}
+            target="_blank"
+            rel="noopener noreferrer"
             className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#FAF8F3] border border-[#E4E0D8] text-xs font-medium text-[#112545] hover:underline"
           >
             <span className="truncate">

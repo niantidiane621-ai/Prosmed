@@ -11,6 +11,7 @@ import {
   POETIC_COUPLET_LINE_2,
   TOP_CAMPAIGN_MOTTO,
   resolveActivePalette,
+  resolveEffectiveQrUrl,
 } from '../data/presets';
 import { DEFAULT_EMBLEM_SCALE, DEFAULT_EMBLEM_URL } from '../components/ProsmedEmblem';
 
@@ -639,9 +640,7 @@ export async function buildProgrammePdfDoc(
   }
 
   // Light Refined Final Vote Callout Strip (white + subtle gold top border instead of heavy dark fill)
-  const webLink =
-    options?.webProgrammeUrl ||
-    (typeof window !== 'undefined' ? `${window.location.origin}/programme` : '');
+  const webLink = options?.webProgrammeUrl || resolveEffectiveQrUrl(state.qrUrl);
 
   doc.setFillColor(255, 255, 255);
   doc.rect(margin, ctaY, contentW, 20, 'F');
