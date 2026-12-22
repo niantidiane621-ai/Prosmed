@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   onAuthStateChanged,
-  signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -27,6 +26,7 @@ import {
 } from 'firebase/firestore';
 import type { CampaignState } from '../types/campaign';
 import {
+  DEFAULT_AUTHORITIES_PHOTO_URL,
   EXTERNAL_RELATIONS_VITRINE_QUOTE,
   GRATITUDE_LINES,
   GRATITUDE_TITLE,
@@ -35,6 +35,7 @@ import {
   resolveActivePalette,
 } from '../data/presets';
 import { ProsmedEmblem } from './ProsmedEmblem';
+import { ProgrammeIntroSplash } from './ProgrammeIntroSplash';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import type { SceneVoiceMap } from '../utils/sceneScripts';
 import {
@@ -42,11 +43,12 @@ import {
   CAMPAIGN_MESSAGES_COLLECTION,
   db,
   deleteCampaignMessage,
-  googleProvider,
   handleFirestoreError,
   isCandidateAdmin,
   MESSAGE_THEMES,
   OperationType,
+  signInCandidateWithGoogle,
+  signInCandidateWithRedirect,
   submitCampaignMessage,
   updateCampaignMessageStatus,
   type CampaignMessageDoc,
@@ -161,10 +163,14 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [sentConfirmation, setSentConfirmation] = useState(false);
 
+  // Opening animated intro splash (logo grows -> LA 106 reveal -> opens website)
+  const [showIntroSplash, setShowIntroSplash] = useState(true);
+
   // Firebase Auth & Candidate-Only Private Inbox
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [showRedirectHint, setShowRedirectHint] = useState(false);
   const [messages, setMessages] = useState<CampaignMessageDoc[]>([]);
   const [inboxFilter, setInboxFilter] = useState<'all' | 'new'>('all');
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -326,17 +332,25 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
   const handleAdminSignIn = async () => {
     setAuthBusy(true);
-    try {
-      const result = await signInWithPopup(auth, googleProvider);
-      if (isCandidateAdmin(result.user)) {
-        onNotify('Connexion vérifiée — vos messages sont affichés.');
-      } else {
-        onNotify('Connecté avec votre compte Google.');
-      }
-    } catch {
-      onNotify('Connexion annulée.');
-    } finally {
+    const outcome = await signInCandidateWithGoogle();
+    setAuthBusy(false);
+    if (outcome.status === 'signed_in') {
+      setShowRedirectHint(false);
+      onNotify(outcome.message);
+    } else if (outcome.status === 'redirecting') {
+      onNotify(outcome.message);
+    } else {
+      setShowRedirectHint(true);
+      onNotify(outcome.message);
+    }
+  };
+
+  const handleAdminRedirectSignIn = async () => {
+    setAuthBusy(true);
+    const outcome = await signInCandidateWithRedirect();
+    if (outcome.status !== 'redirecting') {
       setAuthBusy(false);
+      onNotify(outcome.message);
     }
   };
 
@@ -344,6 +358,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     setAuthBusy(true);
     try {
       await signOut(auth);
+      setShowRedirectHint(false);
       onNotify('Déconnecté.');
     } catch {
       onNotify('Impossible de fermer la session.');
@@ -392,6 +407,18 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         fontFamily: font.bodyFamily,
       }}
     >
+      {showIntroSplash && (
+        <ProgrammeIntroSplash
+          logoUrl={state.logoUrl}
+          primaryColor={palette.primary}
+          accentColor={palette.accent}
+          darkCanvas={palette.darkCanvas}
+          displayFamily={font.displayFamily}
+          associationName={state.associationName}
+          onComplete={() => setShowIntroSplash(false)}
+        />
+      )}
+
       {/* Subtle reading progress hairline */}
       <div
         className="fixed top-16 left-0 right-0 h-[2px] z-30 pointer-events-none no-print"
@@ -530,31 +557,58 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             </h2>
           </div>
 
-          <p className="text-base leading-[1.82] max-w-prose text-[#2C2924] whitespace-pre-line">
-            {state.visionStatement}
-          </p>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-7 space-y-6">
+              <p className="text-base leading-[1.82] max-w-prose text-[#2C2924] whitespace-pre-line">
+                {state.visionStatement}
+              </p>
 
-          <blockquote className="py-4 border-y border-black/10 max-w-prose">
-            <p
-              className="text-lg md:text-xl italic leading-snug"
-              style={{ fontFamily: font.displayFamily, color: palette.primary }}
-            >
-              « {EXTERNAL_RELATIONS_VITRINE_QUOTE} »
-            </p>
-          </blockquote>
+              <blockquote className="py-4 border-y border-black/10 max-w-prose">
+                <p
+                  className="text-lg md:text-xl italic leading-snug"
+                  style={{ fontFamily: font.displayFamily, color: palette.primary }}
+                >
+                  « {EXTERNAL_RELATIONS_VITRINE_QUOTE} »
+                </p>
+              </blockquote>
 
-          {voiceNoteUrl && (
-            <div className="max-w-md pt-1">
-              <VoiceNotePlayer
-                audioUrl={voiceNoteUrl}
-                title={state.voiceNoteTitle}
-                subtitle={state.voiceNoteSubtitle}
-                fileName={voiceNoteFileName ?? undefined}
-                primaryColor={palette.primary}
-                accentColor={palette.accent}
-              />
+              {voiceNoteUrl && (
+                <div className="max-w-md pt-1">
+                  <VoiceNotePlayer
+                    audioUrl={voiceNoteUrl}
+                    title={state.voiceNoteTitle}
+                    subtitle={state.voiceNoteSubtitle}
+                    fileName={voiceNoteFileName ?? undefined}
+                    primaryColor={palette.primary}
+                    accentColor={palette.accent}
+                  />
+                </div>
+              )}
             </div>
-          )}
+
+            <figure className="lg:col-span-5 bg-white border border-black/10 rounded-lg overflow-hidden">
+              <div className="aspect-[4/3] w-full overflow-hidden bg-[#112545]">
+                <img
+                  src={state.secondaryPhotoUrl || DEFAULT_AUTHORITIES_PHOTO_URL}
+                  alt="Tidiane Niang auprès du Ministre et des autorités sanitaires"
+                  className="w-full h-full object-cover"
+                  style={{ objectPosition: '50% 38%' }}
+                />
+              </div>
+              <figcaption className="px-4 py-3.5 space-y-1">
+                <div
+                  className="text-[11px] font-semibold tracking-[0.08em] uppercase"
+                  style={{ color: palette.accent }}
+                >
+                  Représentation institutionnelle
+                </div>
+                <p className="text-xs text-[#5C5850] leading-relaxed">
+                  {state.secondaryPhotoCaption ||
+                    'Échanges auprès des autorités sanitaires pour porter la voix de la Promotion 106.'}
+                </p>
+              </figcaption>
+            </figure>
+          </div>
 
           {/* Optional collapsible Hommage 106 (keeps the page light & uncluttered) */}
           <div className="pt-1">
@@ -1078,15 +1132,27 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={handleAdminSignIn}
-                    disabled={authBusy}
-                    className="hover:underline cursor-pointer"
-                    style={{ color: palette.primary }}
-                  >
-                    {authBusy ? 'Connexion…' : 'Se connecter'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleAdminSignIn}
+                      disabled={authBusy}
+                      className="hover:underline cursor-pointer"
+                      style={{ color: palette.primary }}
+                    >
+                      {authBusy ? 'Connexion…' : 'Se connecter'}
+                    </button>
+                    {showRedirectHint && (
+                      <button
+                        type="button"
+                        onClick={handleAdminRedirectSignIn}
+                        disabled={authBusy}
+                        className="underline text-[#6B665D] hover:text-[#112545] cursor-pointer"
+                      >
+                        Redirection Google
+                      </button>
+                    )}
+                  </>
                 )}
               </span>
             )}

@@ -76,6 +76,93 @@ body {
   }
 }
 
+/* Programme opening sequence: logo gradual grow -> LA 106 reveal -> site open */
+@keyframes prosmedLogoGrow {
+  0% {
+    opacity: 0;
+    transform: scale(0.36);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes prosmedHaloPulse {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  45% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.75);
+  }
+}
+
+@keyframes prosmed106Reveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(14px);
+    letter-spacing: 0.24em;
+  }
+  55% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    letter-spacing: 0.06em;
+  }
+}
+
+@keyframes prosmedRuleExpand {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes prosmedTextRise {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-prosmed-logo {
+  animation: prosmedLogoGrow 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-prosmed-halo {
+  animation: prosmedHaloPulse 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-prosmed-106 {
+  animation: prosmed106Reveal 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-prosmed-rule {
+  animation: prosmedRuleExpand 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both;
+}
+
+.animate-prosmed-rise {
+  animation: prosmedTextRise 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.32s both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

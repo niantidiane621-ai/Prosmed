@@ -33,6 +33,7 @@ import { EditorPanel } from './components/EditorPanel';
 import { TemplatesGallery } from './components/TemplatesGallery';
 import { ProgrammeView } from './components/ProgrammeView';
 import { VideoStudioView } from './components/VideoStudioView';
+import { MessagesInboxView } from './components/MessagesInboxView';
 import {
   clearVoiceNote,
   deleteSceneVoice,
@@ -510,6 +511,7 @@ export default function App() {
     { id: 'models', label: 'Modèles' },
     { id: 'video', label: 'Vidéo' },
     { id: 'programme', label: 'Programme' },
+    { id: 'messages', label: 'Messages' },
     { id: 'preview', label: 'Aperçu' },
   ];
 
@@ -527,7 +529,7 @@ export default function App() {
           }}
           className="font-serif text-xl font-bold tracking-tight text-[#112545] whitespace-nowrap shrink-0 cursor-pointer"
         >
-          {isPublicLanding && view === 'programme' ? `${state.associationName} · Programme` : 'Atelier PROSMED'}
+          {isPublicLanding && view === 'programme' ? 'Faire rayonner la 106' : 'Atelier PROSMED'}
         </button>
 
         {/* Zone 2: Clean single-line text nav links */}
@@ -661,6 +663,12 @@ export default function App() {
               setView('editor');
             }}
           />
+        </main>
+      )}
+
+      {view === 'messages' && (
+        <main className="flex-1 no-print">
+          <MessagesInboxView state={state} onNotify={notify} />
         </main>
       )}
 

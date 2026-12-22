@@ -1,7 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
+  setPersistence,
+  signInWithPopup,
+  signInWithRedirect,
   type User,
 } from 'firebase/auth';
 import {
@@ -42,6 +47,10 @@ export interface CampaignMessageDoc {
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {});
+// Resolve any pending Google redirect login seamlessly on load
+void getRedirectResult(auth).catch(() => {});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -50,6 +59,108 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export function isCandidateAdmin(user: User | null): boolean {
   if (!user || !user.email) return false;
   return user.email.toLowerCase() === CANDIDATE_ADMIN_EMAIL && user.emailVerified === true;
+}
+
+export interface GoogleSignInOutcome {
+  status: 'signed_in' | 'redirecting' | 'cancelled' | 'error';
+  user?: User;
+  message: string;
+  code?: string;
+}
+
+/**
+ * Signs in with Google using popup first, and automatically falls back to redirect
+ * when popups are blocked or unsupported (mobile in-app browsers, strict iframes).
+ */
+export async function signInCandidateWithGoogle(): Promise<GoogleSignInOutcome> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    if (isCandidateAdmin(result.user)) {
+      return {
+        status: 'signed_in',
+        user: result.user,
+        message: 'Connexion vérifiée — vos messages sont affichés.',
+      };
+    }
+    return {
+      status: 'signed_in',
+      user: result.user,
+      message: `Connecté avec ${result.user.email ?? 'votre compte Google'}.`,
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
+    ) {
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        return {
+          status: 'redirecting',
+          code,
+          message: 'Redirection vers Google en cours…',
+        };
+      } catch {
+        return {
+          status: 'error',
+          code,
+          message:
+            'Fenêtre Google bloquée par le navigateur. Ouvrez le lien dans un nouvel onglet pour vous connecter.',
+        };
+      }
+    }
+
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        status: 'error',
+        code,
+        message:
+          'Ce domaine n’est pas encore autorisé pour la connexion Google. Ouvrez l’application depuis son lien officiel.',
+      };
+    }
+
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return {
+        status: 'cancelled',
+        code,
+        message:
+          'Fenêtre de connexion fermée. Si elle se ferme toute seule, utilisez « Connexion par redirection ».',
+      };
+    }
+
+    return {
+      status: 'error',
+      code,
+      message:
+        'Impossible d’ouvrir la connexion Google ici. Essayez « Connexion par redirection » ou ouvrez dans un nouvel onglet.',
+    };
+  }
+}
+
+export async function signInCandidateWithRedirect(): Promise<GoogleSignInOutcome> {
+  try {
+    await signInWithRedirect(auth, googleProvider);
+    return {
+      status: 'redirecting',
+      message: 'Redirection vers Google en cours…',
+    };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    return {
+      status: 'error',
+      code,
+      message:
+        'La redirection Google a été bloquée dans cet aperçu. Ouvrez le site dans un nouvel onglet du navigateur.',
+    };
+  }
 }
 
 export enum OperationType {

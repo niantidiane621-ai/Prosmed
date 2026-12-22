@@ -46,6 +46,72 @@ export const VIDEO_SPECS: Record<
   },
 };
 
+export type VideoSegmentMode = 'opening' | 'main' | 'full';
+
+export type VideoWeightPreset = 'eco' | 'balanced' | 'hd';
+
+export interface VideoWeightConfig {
+  id: VideoWeightPreset;
+  label: string;
+  hint: string;
+  scale: number;
+  fps: number;
+  videoBps: number;
+  audioBps: number;
+}
+
+export const VIDEO_WEIGHT_PRESETS: Record<VideoWeightPreset, VideoWeightConfig> = {
+  eco: {
+    id: 'eco',
+    label: 'Ultra-léger',
+    hint: 'WhatsApp rapide · Mo minimum',
+    scale: 0.65,
+    fps: 24,
+    videoBps: 800_000,
+    audioBps: 80_000,
+  },
+  balanced: {
+    id: 'balanced',
+    label: 'Léger HD',
+    hint: 'Recommandé · Net et léger',
+    scale: 0.75,
+    fps: 25,
+    videoBps: 1_150_000,
+    audioBps: 96_000,
+  },
+  hd: {
+    id: 'hd',
+    label: 'HD Projection',
+    hint: 'Haute définition · Plus lourd',
+    scale: 1.0,
+    fps: 30,
+    videoBps: 2_200_000,
+    audioBps: 128_000,
+  },
+};
+
+export function getExportDimensions(
+  aspect: VideoAspect,
+  preset: VideoWeightPreset
+): { width: number; height: number } {
+  const base = VIDEO_SPECS[aspect];
+  const scale = VIDEO_WEIGHT_PRESETS[preset].scale;
+  // Round to nearest even dimension for H.264 / VP9 codec compatibility
+  const width = Math.max(320, Math.round((base.width * scale) / 2) * 2);
+  const height = Math.max(320, Math.round((base.height * scale) / 2) * 2);
+  return { width, height };
+}
+
+export function estimateVideoSizeMb(
+  durationSec: number,
+  preset: VideoWeightPreset
+): number {
+  const cfg = VIDEO_WEIGHT_PRESETS[preset];
+  const totalBps = cfg.videoBps + cfg.audioBps;
+  const rawMb = (totalBps * Math.max(1, durationSec) * 1.04) / (8 * 1024 * 1024);
+  return Math.max(0.5, Number(rawMb.toFixed(1)));
+}
+
 export interface VideoSceneInfo {
   id: string;
   label: string;

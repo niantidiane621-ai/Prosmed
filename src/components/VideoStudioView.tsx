@@ -35,6 +35,9 @@ import {
 import {
   OPENING_PHOTO_SPLIT,
   VIDEO_SPECS,
+  VIDEO_WEIGHT_PRESETS,
+  estimateVideoSizeMb,
+  getExportDimensions,
   getVideoScenes,
   renderCampaignFrame,
   type DrawableMedia,
@@ -42,6 +45,9 @@ import {
   type OpeningAssetItem,
   type VideoAspect,
   type VideoAssets,
+  type VideoSceneInfo,
+  type VideoSegmentMode,
+  type VideoWeightPreset,
 } from '../utils/videoRenderer';
 import {
   MUSIC_PRESETS,
@@ -191,6 +197,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const font = resolveActiveFont(state);
 
   const [aspect, setAspect] = useState<VideoAspect>('story');
+  const [segmentMode, setSegmentMode] = useState<VideoSegmentMode>('opening');
+  const [weightPreset, setWeightPreset] = useState<VideoWeightPreset>('balanced');
   const [manualDuration, setManualDuration] = useState<number>(104);
   const [syncToVoice, setSyncToVoice] = useState<boolean>(true);
   const [voiceDuration, setVoiceDuration] = useState<number>(0);
@@ -208,12 +216,15 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [progress, setProgress] = useState<number>(0.02); // Start on the golden "106" opening hero frame
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportingSegment, setExportingSegment] = useState<VideoSegmentMode | null>(null);
   const [exportProgress, setExportProgress] = useState<number>(0);
   const [exportResult, setExportResult] = useState<{
     url: string;
     blob: Blob;
     ext: 'mp4' | 'webm';
     fileName: string;
+    sizeMb: number;
+    segmentLabel: string;
   } | null>(null);
 
   const [isDraggingAudio, setIsDraggingAudio] = useState(false);
@@ -287,35 +298,28 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
   const sceneScripts = useMemo(() => buildSceneScripts(state), [state]);
   const journeyCount = assetsRef.current.journeyItems.length;
   const baseScenes = useMemo(
-    () => getVideoScenes(journeyCount || journeySlidesToUse.length),
+    () => getVideoScenes(journeyCount || journeySlidesToUse.length, true),
     [journeyCount, journeySlidesToUse.length]
   );
-  const recordedSceneCount = useMemo(
-    () => baseScenes.filter((sc) => Boolean(sceneVoices[sc.id])).length,
+  const hasAnySceneVoices = useMemo(
+    () => baseScenes.some((sc) => Boolean(sceneVoices[sc.id])),
     [baseScenes, sceneVoices]
   );
-  const hasSceneVoices = recordedSceneCount > 0;
 
-  // Dynamically frame every scene so recorded voice passages have calm entry/exit breathing room,
-  // and sync the candidate's opening speech directly onto Section d'ouverture · La 106
-  // (7 animated 106 photos stretch smoothly to cover his speech, followed by the full 10.8s live "106!" video at 1x speed)
-  const {
-    scenes,
-    effectiveDuration,
-    voiceDuckWindows,
-    openingLiveWindow,
-    openingVoiceEndSec,
-    openingPhotoSplit,
-  } = useMemo(() => {
+  // Dynamically compute exact timelines for:
+  // 1) Vidéo 1 ('opening'): ONLY Section d'ouverture · La 106 (7 animated photos + live "106!" video)
+  // 2) Vidéo 2 ('main'): ALL remaining scenes (Programme & engagements)
+  // 3) Vidéo complète ('full'): All scenes combined
+  const timelines = useMemo(() => {
     const targetTotalBase =
-      !hasSceneVoices && voiceNoteUrl && syncToVoice && voiceDuration > 2
+      !hasAnySceneVoices && voiceNoteUrl && syncToVoice && voiceDuration > 2
         ? Math.max(36, Math.min(200, Math.ceil(voiceDuration + 2)))
         : manualDuration;
 
     const openingClip = sceneVoices['opening_106'];
     let computedPhotoSplit = OPENING_PHOTO_SPLIT;
 
-    const durations = baseScenes.map((sc) => {
+    const sceneDurations = baseScenes.map((sc) => {
       const baseDur = (sc.end - sc.start) * targetTotalBase;
 
       if (sc.id === 'opening_106') {
@@ -324,10 +328,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           OPENING_MIN_DURATION_SEC - liveDur,
           baseDur - liveDur
         );
-        // When the opening speech is recorded on opening_106, fit the 7 animated 106 photos
-        // smoothly to the full spoken duration (with a gentle 0.6s crossfade bridge into the live "106!" video)
         const photoPhaseDur =
-          hasSceneVoices && syncToVoice && openingClip && openingClip.durationSec > 0.4
+          hasAnySceneVoices && syncToVoice && openingClip && openingClip.durationSec > 0.4
             ? Math.max(15.5, openingClip.durationSec + VOICE_LEAD_IN_SEC - 0.6)
             : defaultPhotoDur;
         const totalOpeningDur = photoPhaseDur + liveDur + 0.15;
@@ -336,7 +338,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       }
 
       let dur = Math.max(5.5, baseDur);
-      if (hasSceneVoices && syncToVoice) {
+      if (hasAnySceneVoices && syncToVoice) {
         const clip = sceneVoices[sc.id];
         if (clip && clip.durationSec > 0.4) {
           dur = Math.max(dur, clip.durationSec + VOICE_LEAD_IN_SEC + VOICE_TRAIL_OUT_SEC);
@@ -345,15 +347,36 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       return dur;
     });
 
-    const total = Math.max(16, durations.reduce((a, b) => a + b, 0));
-    let acc = 0;
-    const windows: VoiceDuckWindow[] = [];
-    const mapped = baseScenes.map((sc, idx) => {
-      const sceneStartSec = acc;
-      const start = sceneStartSec / total;
-      acc += durations[idx];
-      const end = idx === baseScenes.length - 1 ? 1 : acc / total;
-      if (hasSceneVoices) {
+    interface SegmentTimeline {
+      mode: VideoSegmentMode;
+      scenes: VideoSceneInfo[];
+      effectiveDuration: number;
+      voiceDuckWindows: VoiceDuckWindow[];
+      openingLiveWindow: { startSec: number; endSec: number; clipDurSec: number } | null;
+      openingVoiceEndSec: number;
+      openingPhotoSplit: number;
+    }
+
+    const buildForMode = (mode: VideoSegmentMode): SegmentTimeline => {
+      const pickedIndices: number[] = [];
+      baseScenes.forEach((sc, idx) => {
+        if (mode === 'opening' && sc.id === 'opening_106') pickedIndices.push(idx);
+        else if (mode === 'main' && sc.id !== 'opening_106') pickedIndices.push(idx);
+        else if (mode === 'full') pickedIndices.push(idx);
+      });
+
+      const pickedDurs = pickedIndices.map((idx) => sceneDurations[idx]);
+      const total = Math.max(8, pickedDurs.reduce((a, b) => a + b, 0));
+
+      let acc = 0;
+      const windows: VoiceDuckWindow[] = [];
+      const mapped: VideoSceneInfo[] = pickedIndices.map((origIdx, localIdx) => {
+        const sc = baseScenes[origIdx];
+        const dur = pickedDurs[localIdx];
+        const sceneStartSec = acc;
+        const start = sceneStartSec / total;
+        acc += dur;
+        const end = localIdx === pickedIndices.length - 1 ? 1 : acc / total;
         const clip = sceneVoices[sc.id];
         if (clip && clip.durationSec > 0.3) {
           const clipStart = sceneStartSec + VOICE_LEAD_IN_SEC;
@@ -362,43 +385,64 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             windows.push({ startSec: clipStart, endSec: clipEnd });
           }
         }
+        return { ...sc, start, end };
+      });
+
+      if (!hasAnySceneVoices && voiceNoteUrl && voiceDuration > 2 && mode !== 'opening') {
+        windows.push({ startSec: 0, endSec: Math.min(total, voiceDuration) });
       }
-      return { ...sc, start, end };
-    });
 
-    if (!hasSceneVoices && voiceNoteUrl && voiceDuration > 2) {
-      windows.push({ startSec: 0, endSec: Math.min(total, voiceDuration) });
-    }
+      const openingSc = mapped.find((sc) => sc.id === 'opening_106');
+      let liveWin: { startSec: number; endSec: number; clipDurSec: number } | null = null;
+      let openVoiceEnd = 0;
 
-    const openingSc = mapped.find((sc) => sc.id === 'opening_106');
-    let liveWin: { startSec: number; endSec: number; clipDurSec: number } | null = null;
-    let openVoiceEnd = 0;
+      if (openingSc) {
+        const startSec = openingSc.start * total;
+        const endSec = openingSc.end * total;
+        const durSec = endSec - startSec;
+        const liveStart = startSec + durSec * computedPhotoSplit;
+        const liveDur = Math.min(OPENING_106_VIDEO_CLIP_SEC, Math.max(2, endSec - liveStart - 0.08));
+        liveWin = { startSec: liveStart, endSec: liveStart + liveDur, clipDurSec: liveDur };
+        windows.push({ startSec: liveWin.startSec, endSec: liveWin.endSec });
 
-    if (openingSc) {
-      const startSec = openingSc.start * total;
-      const endSec = openingSc.end * total;
-      const durSec = endSec - startSec;
-      const liveStart = startSec + durSec * computedPhotoSplit;
-      const liveDur = Math.min(OPENING_106_VIDEO_CLIP_SEC, Math.max(2, endSec - liveStart - 0.08));
-      liveWin = { startSec: liveStart, endSec: liveStart + liveDur, clipDurSec: liveDur };
-
-      // Automatically duck background music so the live "106! 106!" chant is vibrant & clear
-      windows.push({ startSec: liveWin.startSec, endSec: liveWin.endSec });
-
-      if (openingClip && openingClip.durationSec > 0.3) {
-        openVoiceEnd = Math.min(endSec - 0.08, startSec + VOICE_LEAD_IN_SEC + openingClip.durationSec);
+        if (openingClip && openingClip.durationSec > 0.3) {
+          openVoiceEnd = Math.min(endSec - 0.08, startSec + VOICE_LEAD_IN_SEC + openingClip.durationSec);
+        }
       }
-    }
+
+      return {
+        mode,
+        scenes: mapped,
+        effectiveDuration: total,
+        voiceDuckWindows: windows,
+        openingLiveWindow: liveWin,
+        openingVoiceEndSec: openVoiceEnd,
+        openingPhotoSplit: computedPhotoSplit,
+      };
+    };
 
     return {
-      scenes: mapped,
-      effectiveDuration: total,
-      voiceDuckWindows: windows,
-      openingLiveWindow: liveWin,
-      openingVoiceEndSec: openVoiceEnd,
-      openingPhotoSplit: computedPhotoSplit,
+      opening: buildForMode('opening'),
+      main: buildForMode('main'),
+      full: buildForMode('full'),
     };
-  }, [baseScenes, hasSceneVoices, manualDuration, sceneVoices, syncToVoice, voiceDuration, voiceNoteUrl]);
+  }, [baseScenes, hasAnySceneVoices, manualDuration, sceneVoices, syncToVoice, voiceDuration, voiceNoteUrl]);
+
+  const activeTimeline = timelines[segmentMode];
+  const {
+    scenes,
+    effectiveDuration,
+    voiceDuckWindows,
+    openingLiveWindow,
+    openingVoiceEndSec,
+    openingPhotoSplit,
+  } = activeTimeline;
+
+  const recordedSceneCount = useMemo(
+    () => scenes.filter((sc) => Boolean(sceneVoices[sc.id])).length,
+    [scenes, sceneVoices]
+  );
+  const hasSceneVoices = recordedSceneCount > 0;
 
   const safeQrValue = resolveEffectiveQrUrl(state.qrUrl);
 
@@ -632,14 +676,19 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       destination: AudioNode,
       startOffsetSec: number,
       audioBaseTime: number,
-      reusePreviewCache: boolean
+      reusePreviewCache: boolean,
+      liveWinOverride?: { startSec: number; endSec: number; clipDurSec: number } | null,
+      openVoiceEndOverride?: number
     ): Promise<AudioBufferSourceNode | null> => {
-      if (!openingLiveWindow) return null;
+      const activeLiveWin = liveWinOverride !== undefined ? liveWinOverride : openingLiveWindow;
+      const activeVoiceEnd =
+        openVoiceEndOverride !== undefined ? openVoiceEndOverride : openingVoiceEndSec;
+      if (!activeLiveWin) return null;
       const rawBuf = openingLiveAudioArrayBufRef.current;
       if (!rawBuf) return null;
 
-      const relStart = openingLiveWindow.startSec - startOffsetSec;
-      const relEnd = openingLiveWindow.endSec - startOffsetSec;
+      const relStart = activeLiveWin.startSec - startOffsetSec;
+      const relEnd = activeLiveWin.endSec - startOffsetSec;
       if (relEnd <= 0.05) return null;
 
       let decoded: AudioBuffer | null = reusePreviewCache ? openingLiveAudioBufferRef.current : null;
@@ -657,7 +706,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       const whenDelay = Math.max(0, relStart);
       const offsetInAudio = Math.max(0, -relStart);
       const maxPlayDur = Math.min(
-        openingLiveWindow.clipDurSec - offsetInAudio,
+        activeLiveWin.clipDurSec - offsetInAudio,
         decoded.duration - offsetInAudio
       );
       if (maxPlayDur <= 0.08) return null;
@@ -672,7 +721,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       const blendWithVoiceLevel = 0.48;
 
       const voiceOverlapEndAbs =
-        openingVoiceEndSec > openingLiveWindow.startSec + 0.15 ? openingVoiceEndSec : 0;
+        activeVoiceEnd > activeLiveWin.startSec + 0.15 ? activeVoiceEnd : 0;
       const voiceOverlapRemaining =
         voiceOverlapEndAbs > 0 ? voiceOverlapEndAbs - (startOffsetSec + whenDelay) : 0;
 
@@ -1384,25 +1433,59 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     micSessionRef.current?.stop();
   };
 
-  // Real client-side HD Video Export using Canvas captureStream + MediaRecorder + Web Audio mux
-  const handleExportVideo = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas || typeof MediaRecorder === 'undefined') {
+  const handleSelectSegment = useCallback(
+    (nextMode: VideoSegmentMode) => {
+      if (isExporting) return;
+      stopPreviewPlayback();
+      setSegmentMode(nextMode);
+      setProgress(0.02);
+    },
+    [isExporting, stopPreviewPlayback]
+  );
+
+  // Real client-side lightweight Video Export (segmented + reduced Mo via resolution/FPS/bitrate optimization)
+  const handleExportVideo = async (targetSegment: VideoSegmentMode = segmentMode) => {
+    const previewCanvas = canvasRef.current;
+    if (!previewCanvas || typeof MediaRecorder === 'undefined') {
       onNotify('Votre navigateur ne prend pas en charge l’export vidéo direct.');
       return;
     }
 
     stopPreviewPlayback();
+    setSegmentMode(targetSegment);
     if (document.fonts?.ready) {
       await document.fonts.ready;
     }
 
+    const targetTimeline = timelines[targetSegment];
+    const targetScenes = targetTimeline.scenes;
+    const targetDuration = targetTimeline.effectiveDuration;
+    const targetLiveWindow = targetTimeline.openingLiveWindow;
+    const targetOpenVoiceEnd = targetTimeline.openingVoiceEndSec;
+    const targetPhotoSplit = targetTimeline.openingPhotoSplit;
+    const targetHasSceneVoices = targetScenes.some((sc) => Boolean(sceneVoices[sc.id]));
+
+    const weightCfg = VIDEO_WEIGHT_PRESETS[weightPreset];
+    const exportDims = getExportDimensions(aspect, weightPreset);
+
+    // Dedicated offscreen canvas natively rasterized at the compact export resolution for crisp text & low Mo
+    const exportCanvas = document.createElement('canvas');
+    exportCanvas.width = exportDims.width;
+    exportCanvas.height = exportDims.height;
+    const exportCtx = exportCanvas.getContext('2d');
+    const previewCtx = previewCanvas.getContext('2d');
+    if (!exportCtx) {
+      onNotify('Impossible d’initialiser le moteur vidéo.');
+      return;
+    }
+
     exportAbortRef.current = false;
     setIsExporting(true);
+    setExportingSegment(targetSegment);
     setExportProgress(0);
 
     const { mimeType, ext } = pickSupportedVideoMime();
-    const videoStream = canvas.captureStream(30);
+    const videoStream = exportCanvas.captureStream(weightCfg.fps);
     const tracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
     let audioCtx: AudioContext | null = null;
@@ -1416,7 +1499,6 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     }[] = [];
     let stopAmbient: (() => void) | null = null;
 
-    // Pre-park Opening 106 video at 0s so entry into the live chanting clip is instant
     if (openingVideoRef.current) {
       try {
         openingVideoRef.current.pause();
@@ -1427,8 +1509,10 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     }
 
     const hasMusic = musicTrack !== 'none' && musicVolume > 0;
-    const hasOpeningLive = Boolean(openingLiveWindow && openingLiveAudioArrayBufRef.current);
-    if (hasSceneVoices || voiceNoteUrl || hasMusic || hasOpeningLive) {
+    const hasOpeningLive = Boolean(targetLiveWindow && openingLiveAudioArrayBufRef.current);
+    const useGlobalVoice = !targetHasSceneVoices && Boolean(voiceNoteUrl) && targetSegment !== 'opening';
+
+    if (targetHasSceneVoices || useGlobalVoice || hasMusic || hasOpeningLive) {
       try {
         audioCtx = new AudioContext();
         if (audioCtx.state === 'suspended') {
@@ -1436,13 +1520,11 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
         }
         exportDest = audioCtx.createMediaStreamDestination();
 
-        // Shared broadcast voice mastering bus (rumble filter + vocal presence + leveling)
         const voiceBus = createVoiceMasteringBus(audioCtx, exportDest);
         const exportVoiceWindows: VoiceDuckWindow[] = [];
 
-        if (hasSceneVoices) {
-          // Decode & align every recorded scene reading inside its exact scene window
-          for (const sc of scenes) {
+        if (targetHasSceneVoices) {
+          for (const sc of targetScenes) {
             const clip = sceneVoices[sc.id];
             if (!clip) continue;
             try {
@@ -1451,8 +1533,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               const src = audioCtx.createBufferSource();
               src.buffer = decoded;
               src.connect(voiceBus);
-              const offsetSec = sc.start * effectiveDuration + VOICE_LEAD_IN_SEC;
-              const maxAllowedDur = Math.max(0.2, sc.end * effectiveDuration - offsetSec - 0.08);
+              const offsetSec = sc.start * targetDuration + VOICE_LEAD_IN_SEC;
+              const maxAllowedDur = Math.max(0.2, sc.end * targetDuration - offsetSec - 0.08);
               const playDur = Math.min(decoded.duration, maxAllowedDur);
               scheduledSceneSources.push({
                 source: src,
@@ -1469,7 +1551,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
               // Skip unreadable clip
             }
           }
-        } else if (voiceNoteUrl) {
+        } else if (useGlobalVoice && voiceNoteUrl) {
           const resp = await fetch(voiceNoteUrl);
           const buf = await resp.arrayBuffer();
           const decoded = await audioCtx.decodeAudioData(buf);
@@ -1478,14 +1560,14 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           voiceSource.connect(voiceBus);
           exportVoiceWindows.push({
             startSec: 0,
-            endSec: Math.min(effectiveDuration, decoded.duration),
+            endSec: Math.min(targetDuration, decoded.duration),
           });
         }
 
-        if (openingLiveWindow) {
+        if (targetLiveWindow) {
           exportVoiceWindows.push({
-            startSec: openingLiveWindow.startSec,
-            endSec: openingLiveWindow.endSec,
+            startSec: targetLiveWindow.startSec,
+            endSec: targetLiveWindow.endSec,
           });
         }
 
@@ -1500,9 +1582,9 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             ctx: audioCtx,
             destination: exportDest,
             trackId: musicTrack,
-            durationSec: effectiveDuration,
+            durationSec: targetDuration,
             volumePercent: musicVolume,
-            duckForVoice: hasSceneVoices || Boolean(voiceNoteUrl) || Boolean(openingLiveWindow),
+            duckForVoice: targetHasSceneVoices || useGlobalVoice || Boolean(targetLiveWindow),
             voiceWindows: exportVoiceWindows,
             startOffsetSec: 0,
             customMusicBuffer: exportCustomBuf,
@@ -1515,7 +1597,9 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
             exportDest,
             0,
             audioCtx.currentTime,
-            false
+            false,
+            targetLiveWindow,
+            targetOpenVoiceEnd
           );
         }
 
@@ -1527,7 +1611,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
     const combinedStream = new MediaStream(tracks);
     const recorderOptions: MediaRecorderOptions = {
-      videoBitsPerSecond: 4_000_000,
+      videoBitsPerSecond: weightCfg.videoBps,
+      audioBitsPerSecond: weightCfg.audioBps,
       ...(mimeType ? { mimeType } : {}),
     };
 
@@ -1535,7 +1620,11 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     try {
       recorder = new MediaRecorder(combinedStream, recorderOptions);
     } catch {
-      recorder = new MediaRecorder(combinedStream);
+      try {
+        recorder = new MediaRecorder(combinedStream, { videoBitsPerSecond: weightCfg.videoBps });
+      } catch {
+        recorder = new MediaRecorder(combinedStream);
+      }
     }
 
     const chunks: Blob[] = [];
@@ -1548,15 +1637,82 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-');
-    const fileName = `campagne-prosmed-${slug}-${aspect}.${ext}`;
+    const segmentSlug =
+      targetSegment === 'opening'
+        ? 'partie1-ouverture-106'
+        : targetSegment === 'main'
+          ? 'partie2-programme'
+          : 'complete';
+    const segmentLabel =
+      targetSegment === 'opening'
+        ? 'Vidéo 1 · Ouverture 106'
+        : targetSegment === 'main'
+          ? 'Vidéo 2 · Programme (le reste)'
+          : 'Vidéo complète';
+    const fileName = `campagne-prosmed-${slug}-${segmentSlug}-${aspect}.${ext}`;
 
     const donePromise = new Promise<void>((resolve) => {
       recorder.onstop = () => resolve();
     });
 
+    const renderExportFrame = (norm: number) => {
+      const qrCanvas = qrWrapRef.current?.querySelector('canvas') ?? assetsRef.current.qrCanvas;
+      assetsRef.current.qrCanvas = qrCanvas;
+      assetsRef.current.openingVideoEl = openingVideoRef.current;
+      assetsRef.current.openingPhotoSplit = targetPhotoSplit;
+      renderCampaignFrame(
+        exportCtx,
+        exportDims.width,
+        exportDims.height,
+        norm,
+        state,
+        palette,
+        font,
+        assetsRef.current,
+        targetScenes
+      );
+      if (previewCtx) {
+        previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+        previewCtx.drawImage(exportCanvas, 0, 0, previewCanvas.width, previewCanvas.height);
+      }
+    };
+
+    const syncExportOpeningVideo = (norm: number) => {
+      const vid = openingVideoRef.current;
+      if (!vid || !targetLiveWindow) return;
+      const elapsedSec = norm * targetDuration;
+      const inLiveRange =
+        elapsedSec >= targetLiveWindow.startSec - 0.04 &&
+        elapsedSec <= targetLiveWindow.endSec + 0.08;
+      if (inLiveRange) {
+        const targetSec = Math.max(
+          0,
+          Math.min(OPENING_106_VIDEO_CLIP_SEC - 0.05, elapsedSec - targetLiveWindow.startSec)
+        );
+        if (vid.paused) {
+          if (Math.abs(vid.currentTime - targetSec) > 0.16) {
+            try {
+              vid.currentTime = targetSec;
+            } catch {
+              // ignore
+            }
+          }
+          vid.play().catch(() => {});
+        } else if (Math.abs(vid.currentTime - targetSec) > 0.45) {
+          try {
+            vid.currentTime = targetSec;
+          } catch {
+            // ignore
+          }
+        }
+      } else if (!vid.paused) {
+        vid.pause();
+      }
+    };
+
     // Draw first frame before starting recorder so frame 0 is crisp
-    drawFrame(0);
-    recorder.start(100);
+    renderExportFrame(0);
+    recorder.start(250);
     const audioStartAt = audioCtx?.currentTime ?? 0;
 
     if (scheduledSceneSources.length > 0) {
@@ -1583,9 +1739,9 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
           return;
         }
         const elapsedSec = (now - exportStart) / 1000;
-        const norm = Math.min(1, elapsedSec / effectiveDuration);
-        syncOpeningVideoToProgress(norm, true);
-        drawFrame(norm);
+        const norm = Math.min(1, elapsedSec / targetDuration);
+        syncExportOpeningVideo(norm);
+        renderExportFrame(norm);
         setProgress(norm);
         setExportProgress(Math.round(norm * 100));
 
@@ -1632,6 +1788,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     }
 
     setIsExporting(false);
+    setExportingSegment(null);
 
     if (exportAbortRef.current) {
       setExportProgress(0);
@@ -1640,10 +1797,11 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     }
 
     const finalBlob = new Blob(chunks, { type: mimeType || `video/${ext}` });
+    const sizeMb = Math.max(0.1, Number((finalBlob.size / (1024 * 1024)).toFixed(1)));
     const nextUrl = URL.createObjectURL(finalBlob);
     setExportResult((prev) => {
       if (prev?.url) URL.revokeObjectURL(prev.url);
-      return { url: nextUrl, blob: finalBlob, ext, fileName };
+      return { url: nextUrl, blob: finalBlob, ext, fileName, sizeMb, segmentLabel };
     });
 
     // Automatically trigger browser download
@@ -1651,7 +1809,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
     a.href = nextUrl;
     a.download = fileName;
     a.click();
-    onNotify(`Vidéo de campagne téléchargée (${ext.toUpperCase()}).`);
+    onNotify(`${segmentLabel} téléchargée (${sizeMb} Mo · ${ext.toUpperCase()}).`);
   };
 
   const handleCancelExport = () => {
@@ -1802,7 +1960,17 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                         type="button"
                         disabled={isExporting}
                         title={`${slide.badge} · ${slide.caption}`}
-                        onClick={() => handleScrub(jumpNorm)}
+                        onClick={() => {
+                          if (segmentMode === 'main') {
+                            stopPreviewPlayback();
+                            setSegmentMode('opening');
+                            const openSpan = timelines.opening.openingPhotoSplit;
+                            const stepSpan = openSpan / Math.max(1, OPENING_106_SLIDES.length);
+                            setProgress(idx * stepSpan + stepSpan * 0.45);
+                          } else {
+                            handleScrub(jumpNorm);
+                          }
+                        }}
                         className={`relative aspect-[4/3] overflow-hidden rounded border transition-all cursor-pointer ${
                           isActivePhoto
                             ? 'border-[#112545] ring-2 ring-[#B58B3E]'
@@ -1827,7 +1995,15 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                     type="button"
                     disabled={isExporting}
                     title="Vidéo live · La 106 en chœur (son original conservé)"
-                    onClick={() => handleScrub(liveVideoStartNorm)}
+                    onClick={() => {
+                      if (segmentMode === 'main') {
+                        stopPreviewPlayback();
+                        setSegmentMode('opening');
+                        setProgress(Math.min(0.95, timelines.opening.openingPhotoSplit + 0.05));
+                      } else {
+                        handleScrub(liveVideoStartNorm);
+                      }
+                    }}
                     className={`relative aspect-[4/3] overflow-hidden rounded border transition-all cursor-pointer ${
                       isOnLiveVideo
                         ? 'border-[#112545] ring-2 ring-[#B58B3E]'
@@ -2749,12 +2925,62 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
           <hr className="border-[#E8E4DC]" />
 
-          {/* Export CTA */}
-          <section className="space-y-3">
+          {/* Export CTA — Segmented (2 lighter videos) + Weight / Mo Optimization */}
+          <section className="space-y-3.5">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#6B665D]">
+                  Poids & qualité (Mo)
+                </h2>
+                <span className="text-[11px] font-semibold text-[#112545] tabular-nums">
+                  {getExportDimensions(aspect, weightPreset).width}×{getExportDimensions(aspect, weightPreset).height} · {VIDEO_WEIGHT_PRESETS[weightPreset].fps} ips
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(['eco', 'balanced', 'hd'] as VideoWeightPreset[]).map((presetKey) => {
+                  const cfg = VIDEO_WEIGHT_PRESETS[presetKey];
+                  const active = weightPreset === presetKey;
+                  const estPart1 = estimateVideoSizeMb(timelines.opening.effectiveDuration, presetKey);
+                  const estPart2 = estimateVideoSizeMb(timelines.main.effectiveDuration, presetKey);
+                  return (
+                    <button
+                      key={presetKey}
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => setWeightPreset(presetKey)}
+                      className={`text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer disabled:opacity-55 ${
+                        active
+                          ? 'bg-[#112545] text-white border-[#112545]'
+                          : 'bg-white text-[#1C1A17] border-[#E4E0D8] hover:border-[#112545]'
+                      }`}
+                    >
+                      <div className="text-[11.5px] font-semibold leading-tight">{cfg.label}</div>
+                      <div
+                        className={`text-[10px] tabular-nums mt-0.5 ${
+                          active ? 'text-[#E8C884]' : 'text-[#6B665D]'
+                        }`}
+                      >
+                        ~{estPart1} / ~{estPart2} Mo
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10.5px] text-[#6B665D] leading-snug">
+                Vidéo découpée en 2 fichiers légers pour un envoi rapide sur WhatsApp et mobile.
+              </p>
+            </div>
+
             {isExporting ? (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#112545]">
-                  <span>Création de la vidéo…</span>
+                  <span>
+                    {exportingSegment === 'opening'
+                      ? 'Création Vidéo 1 · Ouverture 106…'
+                      : exportingSegment === 'main'
+                        ? 'Création Vidéo 2 · Programme…'
+                        : 'Création de la vidéo complète…'}
+                  </span>
                   <span className="tabular-nums">{exportProgress}%</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-[#E6E2D9] overflow-hidden">
@@ -2764,7 +2990,7 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                   />
                 </div>
                 <div className="text-[11px] text-[#6B665D]">
-                  Scène en cours : {currentScene.label} · Veuillez garder cet onglet ouvert ({effectiveDuration} s).
+                  Scène en cours : {currentScene.label} · Gardez cet onglet ouvert ({Math.round(effectiveDuration)} s).
                 </div>
                 <button
                   type="button"
@@ -2775,18 +3001,59 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={handleExportVideo}
-                className="w-full py-3 px-4 flex items-center justify-center gap-2 text-sm font-semibold text-white bg-[#112545] hover:bg-[#1A3561] rounded-lg transition-colors cursor-pointer"
-              >
-                <Film className="w-4 h-4 shrink-0" />
-                <span>Générer & Télécharger la vidéo</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => void handleExportVideo('opening')}
+                  className="w-full py-2.5 px-3.5 flex items-center justify-between gap-2 text-xs font-semibold text-white bg-[#112545] hover:bg-[#1A3561] rounded-lg transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Film className="w-4 h-4 shrink-0 text-[#E4C582]" />
+                    <span>Vidéo 1 · Ouverture 106</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-white/85">
+                    {formatSeconds(timelines.opening.effectiveDuration)} · ~
+                    {estimateVideoSizeMb(timelines.opening.effectiveDuration, weightPreset)} Mo
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportVideo('main')}
+                  className="w-full py-2.5 px-3.5 flex items-center justify-between gap-2 text-xs font-semibold text-white bg-[#1B6B4F] hover:bg-[#155740] rounded-lg transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Film className="w-4 h-4 shrink-0 text-[#D4F0E5]" />
+                    <span>Vidéo 2 · Le programme (reste)</span>
+                  </span>
+                  <span className="text-[11px] tabular-nums text-white/85">
+                    {formatSeconds(timelines.main.effectiveDuration)} · ~
+                    {estimateVideoSizeMb(timelines.main.effectiveDuration, weightPreset)} Mo
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleExportVideo('full')}
+                  className="w-full py-2 px-3 flex items-center justify-between gap-2 text-[11.5px] font-medium text-[#3D3A34] bg-white border border-[#DCD7CD] hover:border-[#112545] rounded-lg transition-colors cursor-pointer"
+                >
+                  <span>Ou télécharger la vidéo complète (1 + 2)</span>
+                  <span className="text-[11px] tabular-nums text-[#6B665D]">
+                    {formatSeconds(timelines.full.effectiveDuration)} · ~
+                    {estimateVideoSizeMb(timelines.full.effectiveDuration, weightPreset)} Mo
+                  </span>
+                </button>
+              </div>
             )}
 
             {exportResult && !isExporting && (
               <div className="space-y-2 pt-2">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#3D3A34]">
+                  <span className="truncate">{exportResult.segmentLabel}</span>
+                  <span className="font-semibold tabular-nums text-[#112545] shrink-0">
+                    {exportResult.sizeMb} Mo · {exportResult.ext.toUpperCase()}
+                  </span>
+                </div>
                 <video
                   src={exportResult.url}
                   controls
@@ -2819,26 +3086,77 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
 
       {/* Right Live Cinematic Video Stage */}
       <section className="flex flex-col items-center justify-between bg-[#ECE8E0] min-h-[540px] lg:min-h-0 lg:h-full px-4 py-5 lg:px-8 lg:py-6 overflow-hidden">
-        {/* Top scene jump tabs */}
-        <div className="w-full max-w-4xl flex flex-wrap items-center justify-center gap-1.5">
-          {scenes.map((sc) => {
-            const isActive = currentScene.id === sc.id;
-            return (
-              <button
-                key={sc.id}
-                type="button"
-                disabled={isExporting}
-                onClick={() => handleScrub(sc.start + 0.04)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  isActive
-                    ? 'bg-[#112545] text-white'
-                    : 'bg-white/85 text-[#4A4640] hover:bg-white'
-                }`}
-              >
-                {sc.label}
-              </button>
-            );
-          })}
+        {/* Top Segment Selector (Vidéo 1 · Ouverture 106 / Vidéo 2 · Programme / Complète) + Scene Tabs */}
+        <div className="w-full max-w-4xl space-y-2">
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {(
+              [
+                {
+                  id: 'opening',
+                  label: 'Vidéo 1 · Ouverture 106',
+                  dur: timelines.opening.effectiveDuration,
+                },
+                {
+                  id: 'main',
+                  label: 'Vidéo 2 · Le programme',
+                  dur: timelines.main.effectiveDuration,
+                },
+                {
+                  id: 'full',
+                  label: 'Complète (1 + 2)',
+                  dur: timelines.full.effectiveDuration,
+                },
+              ] as { id: VideoSegmentMode; label: string; dur: number }[]
+            ).map((seg) => {
+              const active = segmentMode === seg.id;
+              const estMb = estimateVideoSizeMb(seg.dur, weightPreset);
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  disabled={isExporting}
+                  onClick={() => handleSelectSegment(seg.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-55 ${
+                    active
+                      ? 'bg-[#112545] text-white border-[#112545]'
+                      : 'bg-white text-[#3D3A34] border-[#D8D3C9] hover:border-[#112545]'
+                  }`}
+                >
+                  <span>{seg.label}</span>
+                  <span
+                    className={`ml-1.5 text-[10.5px] tabular-nums ${
+                      active ? 'text-[#E8C884]' : 'text-[#6B665D]'
+                    }`}
+                  >
+                    {formatSeconds(seg.dur)} · ~{estMb} Mo
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {scenes.length > 1 && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {scenes.map((sc) => {
+                const isActive = currentScene.id === sc.id;
+                return (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => handleScrub(sc.start + 0.04)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      isActive
+                        ? 'bg-[#B58B3E] text-white'
+                        : 'bg-white/85 text-[#4A4640] hover:bg-white'
+                    }`}
+                  >
+                    {sc.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Centered Live HD Canvas */}

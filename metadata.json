@@ -1,6 +1,6 @@
 {
   "name": "Atelier PROSMED",
-  "description": "Studio interactif pour créer, personnaliser et exporter une affiche électorale moderne pour le poste de Président des Relations Extérieures de PROSMED, avec QR code vers le programme détaillé.",
+  "description": "Projet : Faire rayonner la 106 — Programme officiel de Tidiane Niang pour les Relations Extérieures de PROSMED (Promotion 2027 · 106).",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

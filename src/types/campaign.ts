@@ -6,7 +6,7 @@ export type PhotoShape = 'arch' | 'circle' | 'rect';
 
 export type FontPairingId = 'playfair-jakarta' | 'fraunces-dm' | 'cormorant-manrope';
 
-export type StudioView = 'editor' | 'models' | 'video' | 'programme' | 'preview';
+export type StudioView = 'editor' | 'models' | 'video' | 'programme' | 'messages' | 'preview';
 
 export interface PaletteConfig {
   id: string;
