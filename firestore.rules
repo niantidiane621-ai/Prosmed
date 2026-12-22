@@ -1,0 +1,87 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Bootstrapped single-candidate admin identity (strictly requires verified email)
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'niantidiane621@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidTheme(theme) {
+      return theme is string
+        && theme.size() > 0
+        && theme.size() <= 60
+        && theme in [
+          'Financement & Gala',
+          'Partenariats & Stages',
+          'Vie de promo & Social',
+          'Question au candidat'
+        ];
+    }
+
+    function isValidCampaignMessage(data) {
+      return data.keys().hasAll(['theme', 'author', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['theme', 'author', 'message', 'status', 'createdAt'])
+        && isValidTheme(data.theme)
+        && data.author is string
+        && data.author.size() <= 80
+        && data.message is string
+        && data.message.size() >= 2
+        && data.message.size() <= 1500
+        && data.status is string
+        && data.status.size() <= 10
+        && data.status in ['new', 'read']
+        && data.createdAt is timestamp;
+    }
+
+    match /campaign_messages/{messageId} {
+      // STRICT PRIVACY: Intervenants NEVER read or list any messages.
+      // Only the verified candidate admin can read/list all messages.
+      allow get: if isAdmin() && isValidId(messageId);
+      allow list: if isAdmin();
+
+      // Write-only confidential submission box for classmates scanning the QR code.
+      allow create: if isValidId(messageId)
+        && isValidCampaignMessage(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+
+      // Candidate admin may only toggle triage status ('new' <-> 'read'); content & timestamp remain immutable.
+      allow update: if isAdmin()
+        && isValidId(messageId)
+        && isValidCampaignMessage(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        && incoming().theme == existing().theme
+        && incoming().author == existing().author
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt;
+
+      // Candidate admin may delete messages.
+      allow delete: if isAdmin() && isValidId(messageId);
+    }
+  }
+}

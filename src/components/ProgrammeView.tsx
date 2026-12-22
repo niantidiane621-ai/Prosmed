@@ -1,40 +1,58 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  Printer,
-  Mail,
-  FileDown,
-  Copy,
   Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Search,
+  Inbox,
+  Lock,
+  LogOut,
+  MailOpen,
   Send,
   Share2,
-  Bookmark,
   Trash2,
 } from 'lucide-react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import {
+  collection,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  type Timestamp,
+} from 'firebase/firestore';
 import type { CampaignState } from '../types/campaign';
 import {
   EXTERNAL_RELATIONS_VITRINE_QUOTE,
-  GRATITUDE_KICKER,
   GRATITUDE_LINES,
   GRATITUDE_TITLE,
-  JOURNEY_SLIDES,
-  OBJECTIVES_CLOSING_SLOGAN,
   PARTNERS_INTRO,
-  POETIC_COUPLET_LINE_1,
-  POETIC_COUPLET_LINE_2,
-  TOP_CAMPAIGN_MOTTO,
   resolveActiveFont,
   resolveActivePalette,
 } from '../data/presets';
 import { ProsmedEmblem } from './ProsmedEmblem';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
-import { SceneVoiceBar } from './SceneVoiceBar';
-import { downloadProgrammePdf } from '../utils/programmePdf';
 import type { SceneVoiceMap } from '../utils/sceneScripts';
+import {
+  auth,
+  CAMPAIGN_MESSAGES_COLLECTION,
+  CANDIDATE_ADMIN_EMAIL,
+  db,
+  deleteCampaignMessage,
+  googleProvider,
+  handleFirestoreError,
+  isCandidateAdmin,
+  MESSAGE_THEMES,
+  OperationType,
+  submitCampaignMessage,
+  updateCampaignMessageStatus,
+  type CampaignMessageDoc,
+  type MessageTheme,
+} from '../firebase';
 
 interface ProgrammeViewProps {
   state: CampaignState;
@@ -48,40 +66,19 @@ interface ProgrammeViewProps {
   onNotify: (msg: string) => void;
 }
 
-type ChapterId = 'vision' | 'engagements' | 'objectifs' | 'partenaires' | 'participer';
-type VisionTab = 'vision' | 'hommage' | 'parcours';
+type ChapterId = 'vision' | 'engagements' | 'plan' | 'ecrire';
 type PartnerCategory = 'all' | 'sante' | 'finance' | 'entreprises';
-
-interface SavedIdea {
-  id: string;
-  theme: string;
-  author: string;
-  message: string;
-  createdAt: string;
-}
-
-const IDEAS_STORAGE_KEY = 'prosmed_106_programme_ideas_v1';
-const ENDORSED_STORAGE_KEY = 'prosmed_106_endorsed_pillars_v1';
 
 const CHAPTERS: { id: ChapterId; num: string; label: string }[] = [
   { id: 'vision', num: '01', label: 'Vision' },
   { id: 'engagements', num: '02', label: 'Engagements' },
-  { id: 'objectifs', num: '03', label: 'Objectifs' },
-  { id: 'partenaires', num: '04', label: 'Partenaires' },
-  { id: 'participer', num: '05', label: 'Vos idées' },
-];
-
-const IDEA_THEMES = [
-  'Financement & Gala',
-  'Partenariats & Stages',
-  'Vie de promo & Social',
-  'Question au candidat',
+  { id: 'plan', num: '03', label: 'Plan & Partenaires' },
+  { id: 'ecrire', num: '04', label: 'Écrire au candidat' },
 ];
 
 function classifyPartner(target: string): {
   category: Exclude<PartnerCategory, 'all'>;
-  categoryLabel: string;
-  focus: string;
+  label: string;
 } {
   const lower = target.toLowerCase();
   if (
@@ -93,12 +90,7 @@ function classifyPartner(target: string): {
     lower.includes('mutuelle') ||
     lower.includes('assurance')
   ) {
-    return {
-      category: 'finance',
-      categoryLabel: 'Finance & Mobile Money',
-      focus:
-        'Sponsoring des grands événements de la promotion, facilités de cotisation numérique et appui direct au financement du gala et des projets étudiants.',
-    };
+    return { category: 'finance', label: 'Finance' };
   }
   if (
     lower.includes('santé') ||
@@ -112,40 +104,22 @@ function classifyPartner(target: string): {
     lower.includes('ong') ||
     lower.includes('fondation')
   ) {
-    return {
-      category: 'sante',
-      categoryLabel: 'Santé & Institutions',
-      focus:
-        'Parrainage scientifique, soutien aux journées médicales et campagnes solidaires, ouvertures de stages et reconnaissance institutionnelle de la Promotion 106.',
-    };
+    return { category: 'sante', label: 'Santé' };
   }
-  return {
-    category: 'entreprises',
-    categoryLabel: 'Entreprises & Innovation',
-    focus:
-      'Mécénat matériel et logistique, dotations pour les temps forts de fin de parcours et passerelles vers l’écosystème entrepreneurial et technologique.',
-  };
+  return { category: 'entreprises', label: 'Entreprises' };
 }
 
-function loadStoredStringArray(key: string): string[] {
+function formatMessageDate(ts: Timestamp | null): string {
+  if (!ts) return 'À l’instant';
   try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    return ts.toDate().toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
   } catch {
-    return [];
-  }
-}
-
-function loadStoredIdeas(): SavedIdea[] {
-  try {
-    const raw = window.localStorage.getItem(IDEAS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedIdea[]) : [];
-  } catch {
-    return [];
+    return '';
   }
 }
 
@@ -155,127 +129,133 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
   onBackToEditor,
   voiceNoteUrl,
   voiceNoteFileName,
-  sceneVoices,
-  onSaveSceneVoice,
-  onRemoveSceneVoice,
   onNotify,
 }) => {
   const palette = resolveActivePalette(state);
   const font = resolveActiveFont(state);
 
-  const [generatingPdf, setGeneratingPdf] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [readProgress, setReadProgress] = useState(0);
   const [activeChapter, setActiveChapter] = useState<ChapterId>('vision');
 
-  // Interactive Section 01: Vision / Hommage / Parcours (typographic, photo-free)
-  const [visionTab, setVisionTab] = useState<VisionTab>('vision');
-  const [activeJourneyIdx, setActiveJourneyIdx] = useState(0);
-
-  // Interactive Section 02: Pillars selector & voter endorsements
-  const [selectedPillarId, setSelectedPillarId] = useState<string>(
+  // Interactive sections state (lightweight, zero repetition)
+  const [showHommage, setShowHommage] = useState(false);
+  const [openPillarId, setOpenPillarId] = useState<string>(
     () => state.pillars[0]?.id ?? 'p1'
   );
-  const [endorsedPillarIds, setEndorsedPillarIds] = useState<string[]>(() =>
-    loadStoredStringArray(ENDORSED_STORAGE_KEY)
-  );
-
-  // Interactive Section 03: Roadmap step-by-step vs full timeline
-  const [roadmapMode, setRoadmapMode] = useState<'stepper' | 'all'>('stepper');
-  const [activeRoadmapIdx, setActiveRoadmapIdx] = useState(0);
-
-  // Interactive Section 04: Partners search, filter & expandable rows
+  const [activeStepIdx, setActiveStepIdx] = useState(0);
   const [partnerCategory, setPartnerCategory] = useState<PartnerCategory>('all');
-  const [partnerQuery, setPartnerQuery] = useState('');
-  const [expandedPartner, setExpandedPartner] = useState<string | null>(null);
 
-  // Interactive Section 05: Classmate suggestions & questions
-  const [ideaTheme, setIdeaTheme] = useState<string>(IDEA_THEMES[0]);
-  const [ideaAuthor, setIdeaAuthor] = useState('');
-  const [ideaMessage, setIdeaMessage] = useState('');
-  const [savedIdeas, setSavedIdeas] = useState<SavedIdea[]>(() => loadStoredIdeas());
-  const [copiedIdeaToast, setCopiedIdeaToast] = useState(false);
+  // Confidential visitor message form
+  const [theme, setTheme] = useState<MessageTheme>(MESSAGE_THEMES[0]);
+  const [author, setAuthor] = useState('');
+  const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [sentConfirmation, setSentConfirmation] = useState(false);
+
+  // Firebase Auth & Candidate-Only Private Inbox
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [messages, setMessages] = useState<CampaignMessageDoc[]>([]);
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'new'>('all');
+  const [inboxLoading, setInboxLoading] = useState(false);
+  const [inboxError, setInboxError] = useState<string | null>(null);
+
+  const adminSignedIn = isCandidateAdmin(currentUser);
 
   const shareWebUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/programme`
       : '/programme';
 
-  const journeyStories = useMemo(
-    () =>
-      JOURNEY_SLIDES.map((slide) =>
-        slide.isSecondarySlot
-          ? {
-              ...slide,
-              story: state.secondaryPhotoCaption || slide.story,
-            }
-          : slide
-      ),
-    [state.secondaryPhotoCaption]
-  );
-
   const classifiedPartners = useMemo(
     () =>
-      state.partnerTargets.map((target) => ({
-        name: target,
-        ...classifyPartner(target),
+      state.partnerTargets.map((name) => ({
+        name,
+        ...classifyPartner(name),
       })),
     [state.partnerTargets]
   );
 
-  const filteredPartners = useMemo(() => {
-    const q = partnerQuery.trim().toLowerCase();
-    return classifiedPartners.filter((item) => {
-      if (partnerCategory !== 'all' && item.category !== partnerCategory) return false;
-      if (q && !item.name.toLowerCase().includes(q) && !item.categoryLabel.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
+  const visiblePartners = useMemo(
+    () =>
+      partnerCategory === 'all'
+        ? classifiedPartners
+        : classifiedPartners.filter((p) => p.category === partnerCategory),
+    [classifiedPartners, partnerCategory]
+  );
+
+  // Track Firebase Auth session automatically
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
     });
-  }, [classifiedPartners, partnerCategory, partnerQuery]);
+    return unsubscribe;
+  }, []);
 
-  const activePillar =
-    state.pillars.find((p) => p.id === selectedPillarId) ?? state.pillars[0];
-
-  const activeRoadmapStep =
-    state.roadmap[Math.min(activeRoadmapIdx, Math.max(0, state.roadmap.length - 1))];
-
-  const currentJourneyStory =
-    journeyStories[Math.min(activeJourneyIdx, Math.max(0, journeyStories.length - 1))];
-
-  // Persist endorsements & ideas locally
+  // Attach live private inbox ONLY when verified candidate admin is signed in
   useEffect(() => {
-    try {
-      window.localStorage.setItem(ENDORSED_STORAGE_KEY, JSON.stringify(endorsedPillarIds));
-    } catch {
-      // ignore storage errors
+    if (!authReady || !adminSignedIn) {
+      setMessages([]);
+      setInboxLoading(false);
+      setInboxError(null);
+      return;
     }
-  }, [endorsedPillarIds]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(IDEAS_STORAGE_KEY, JSON.stringify(savedIdeas));
-    } catch {
-      // ignore storage errors
-    }
-  }, [savedIdeas]);
+    setInboxLoading(true);
+    setInboxError(null);
 
-  // Track reading progress hairline & active chapter smoothly on scroll
+    const inboxQuery = query(
+      collection(db, CAMPAIGN_MESSAGES_COLLECTION),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+
+    const unsubscribe = onSnapshot(
+      inboxQuery,
+      (snapshot) => {
+        const next: CampaignMessageDoc[] = snapshot.docs.map((docSnap) => {
+          const data = docSnap.data();
+          return {
+            id: docSnap.id,
+            theme: (data.theme as MessageTheme) || MESSAGE_THEMES[0],
+            author: typeof data.author === 'string' ? data.author : '',
+            message: typeof data.message === 'string' ? data.message : '',
+            status: data.status === 'read' ? 'read' : 'new',
+            createdAt: (data.createdAt as Timestamp | null) ?? null,
+          };
+        });
+        setMessages(next);
+        setInboxLoading(false);
+      },
+      (error) => {
+        setInboxLoading(false);
+        setInboxError('Accès refusé à la boîte de réception.');
+        try {
+          handleFirestoreError(error, OperationType.LIST, CAMPAIGN_MESSAGES_COLLECTION);
+        } catch {
+          // Structured error logged for diagnostics
+        }
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, adminSignedIn]);
+
+  // Smooth reading progress hairline & active chapter tracking
   useEffect(() => {
     const onScroll = () => {
-      const doc = document.documentElement;
-      const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+      const docEl = document.documentElement;
+      const maxScroll = Math.max(1, docEl.scrollHeight - window.innerHeight);
       setReadProgress(Math.max(0, Math.min(100, (window.scrollY / maxScroll) * 100)));
 
       const offset = 180;
       let current: ChapterId = 'vision';
       for (const ch of CHAPTERS) {
         const el = document.getElementById(`programme-${ch.id}`);
-        if (el) {
-          const rect = el.getBoundingClientRect();
-          if (rect.top <= offset) {
-            current = ch.id;
-          }
+        if (el && el.getBoundingClientRect().top <= offset) {
+          current = ch.id;
         }
       }
       setActiveChapter(current);
@@ -293,111 +273,106 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     }
   };
 
-  const toggleEndorsePillar = (pillarId: string) => {
-    setEndorsedPillarIds((prev) => {
-      const exists = prev.includes(pillarId);
-      const next = exists ? prev.filter((id) => id !== pillarId) : [...prev, pillarId];
-      onNotify(
-        exists
-          ? 'Priorité retirée de votre sélection.'
-          : 'Priorité ajoutée à votre sélection.'
-      );
-      return next;
-    });
-  };
-
-  const handleCopyWebLink = async () => {
-    try {
-      await navigator.clipboard.writeText(shareWebUrl);
-      setCopiedLink(true);
-      onNotify('Lien du programme interactif copié.');
-      window.setTimeout(() => setCopiedLink(false), 2500);
-    } catch {
-      onNotify('Impossible de copier automatiquement le lien.');
-    }
-  };
-
-  const handleShareProgramme = async () => {
-    const shareText = `${state.candidateName} · ${state.roleTitle}\nDécouvrez le programme interactif PROSMED 2027 (Promotion 106) :`;
+  const handleShare = async () => {
     try {
       if (navigator.share) {
         await navigator.share({
           title: `Programme PROSMED 2027 · ${state.candidateName}`,
-          text: shareText,
+          text: `${state.candidateName} · ${state.roleTitle}`,
           url: shareWebUrl,
         });
       } else {
-        await handleCopyWebLink();
+        await navigator.clipboard.writeText(shareWebUrl);
+        onNotify('Lien du programme copié.');
       }
     } catch {
-      // User cancelled native share sheet
+      // Cancelled by user
     }
   };
 
-  const handleDownloadPdf = async () => {
-    setGeneratingPdf(true);
-    try {
-      await downloadProgrammePdf(state);
-      onNotify('Programme détaillé téléchargé en PDF.');
-    } catch {
-      onNotify('Impossible de générer le PDF. Utilisez le bouton Imprimer pour enregistrer en PDF.');
-    } finally {
-      setGeneratingPdf(false);
-    }
-  };
-
-  const buildFormattedMessage = () => {
-    const selectedTitles = state.pillars
-      .filter((p) => endorsedPillarIds.includes(p.id))
-      .map((p) => p.title);
-    const lines = [
-      `Bonjour ${state.candidateName},`,
-      `Thème : ${ideaTheme}`,
-      ideaAuthor.trim() ? `De : ${ideaAuthor.trim()} (Promotion 106)` : 'De : Un(e) camarade de la Promotion 106',
-      selectedTitles.length > 0 ? `Priorités retenues : ${selectedTitles.join(' · ')}` : '',
-      '',
-      ideaMessage.trim() || 'Je souhaite échanger avec vous au sujet de votre programme PROSMED 2027.',
-    ].filter((l, idx) => l !== '' || idx === 4);
-    return lines.join('\n');
-  };
-
-  const handleSaveIdea = (e: React.FormEvent) => {
+  const handleSubmitMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = ideaMessage.trim();
-    if (!cleaned) {
-      onNotify('Écrivez votre idée ou question avant d’enregistrer.');
+    const cleaned = message.trim();
+    if (cleaned.length < 2) {
+      onNotify('Veuillez rédiger votre message avant l’envoi.');
       return;
     }
-    const next: SavedIdea = {
-      id: `${Date.now()}`,
-      theme: ideaTheme,
-      author: ideaAuthor.trim() || 'Camarade de la 106',
-      message: cleaned,
-      createdAt: new Date().toLocaleDateString('fr-FR', {
-        day: '2-digit',
-        month: 'short',
-      }),
-    };
-    setSavedIdeas((prev) => [next, ...prev]);
-    setIdeaMessage('');
-    onNotify('Votre proposition a été enregistrée dans le carnet de la 106.');
-  };
 
-  const handleCopyIdeaForWhatsApp = async () => {
-    const text = buildFormattedMessage();
+    setSubmitting(true);
     try {
-      await navigator.clipboard.writeText(text);
-      setCopiedIdeaToast(true);
-      onNotify('Message prêt à coller sur WhatsApp.');
-      window.setTimeout(() => setCopiedIdeaToast(false), 2500);
+      await submitCampaignMessage({
+        theme,
+        author,
+        message: cleaned,
+      });
+      setMessage('');
+      setSentConfirmation(true);
+      onNotify('Votre message confidentiel a bien été envoyé.');
     } catch {
-      onNotify('Impossible de copier automatiquement le message.');
+      onNotify('Envoi impossible pour le moment. Veuillez réessayer.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const mailtoHref = `mailto:${encodeURIComponent(state.contactEmail)}?subject=${encodeURIComponent(
-    `[PROSMED 106] ${ideaTheme}`
-  )}&body=${encodeURIComponent(buildFormattedMessage())}`;
+  const handleAdminSignIn = async () => {
+    setAuthBusy(true);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      if (isCandidateAdmin(result.user)) {
+        onNotify('Bienvenue Tidiane — boîte de réception déverrouillée.');
+      } else {
+        onNotify('Ce compte n’a pas accès aux messages privés du candidat.');
+      }
+    } catch {
+      onNotify('Connexion annulée.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleAdminSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      await signOut(auth);
+      onNotify('Session candidat fermée.');
+    } catch {
+      onNotify('Impossible de fermer la session.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleToggleMessageRead = async (item: CampaignMessageDoc) => {
+    const nextStatus = item.status === 'new' ? 'read' : 'new';
+    try {
+      await updateCampaignMessageStatus(item.id, nextStatus);
+    } catch {
+      onNotify('Impossible de mettre à jour le statut.');
+    }
+  };
+
+  const handleDeleteMessage = async (id: string) => {
+    try {
+      await deleteCampaignMessage(id);
+      onNotify('Message supprimé.');
+    } catch {
+      onNotify('Impossible de supprimer ce message.');
+    }
+  };
+
+  const unreadCount = useMemo(
+    () => messages.filter((m) => m.status === 'new').length,
+    [messages]
+  );
+
+  const displayedMessages = useMemo(
+    () => (inboxFilter === 'new' ? messages.filter((m) => m.status === 'new') : messages),
+    [messages, inboxFilter]
+  );
+
+  const activeRoadmapStep =
+    state.roadmap[Math.min(activeStepIdx, Math.max(0, state.roadmap.length - 1))];
 
   return (
     <div
@@ -408,10 +383,10 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         fontFamily: font.bodyFamily,
       }}
     >
-      {/* Thin smooth reading depth progress hairline */}
+      {/* Subtle reading progress hairline */}
       <div
         className="fixed top-16 left-0 right-0 h-[2px] z-30 pointer-events-none no-print"
-        style={{ backgroundColor: 'rgba(17, 37, 69, 0.08)' }}
+        style={{ backgroundColor: 'rgba(17, 37, 69, 0.07)' }}
       >
         <div
           className="h-full transition-[width] duration-150 ease-out"
@@ -419,73 +394,44 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         />
       </div>
 
-      {/* Pure Editorial Typographic Masthead (Zero Photos) */}
+      {/* Single Clean Institutional Masthead (Zero Photos, Zero Redundant Cards) */}
       <header className="border-b border-black/10 bg-white">
-        <div className="max-w-5xl mx-auto px-6 py-8 md:py-12 space-y-6">
-          {/* Quiet utility row */}
-          <div className="flex flex-wrap items-center justify-between gap-4 no-print">
+        <div className="max-w-4xl mx-auto px-6 py-8 md:py-11 space-y-6">
+          <div className="flex items-center justify-between gap-4 no-print">
             {!isPublicLanding ? (
               <button
                 type="button"
                 onClick={onBackToEditor}
-                className="inline-flex items-center gap-2 text-xs font-semibold hover:opacity-75 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 text-xs font-semibold hover:opacity-75 transition-opacity cursor-pointer"
                 style={{ color: palette.primary }}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Retour à l’affiche
               </button>
             ) : (
-              <div className="text-xs text-[#6B665D]">
-                {state.associationName} · {state.candidateSubtitle} · {state.electionDate}
-              </div>
+              <span className="text-xs text-[#6B665D]">
+                {state.associationName} · {state.electionDate}
+              </span>
             )}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleShareProgramme}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap shrink-0 transition-colors hover:bg-[#FAF9F6] cursor-pointer"
-                style={{ borderColor: 'rgba(17,37,69,0.2)', color: palette.primary }}
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                Partager
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadPdf}
-                disabled={generatingPdf}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white rounded-md whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
-                style={{ backgroundColor: palette.primary }}
-              >
-                <FileDown className="w-3.5 h-3.5" />
-                {generatingPdf ? 'Création…' : 'Télécharger le PDF'}
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap shrink-0 transition-colors hover:bg-[#FAF9F6] cursor-pointer"
-                style={{ borderColor: 'rgba(17,37,69,0.2)', color: palette.primary }}
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Imprimer
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleShare}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+              style={{ color: palette.primary }}
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Partager
+            </button>
           </div>
 
-          <hr className="border-black/10" />
-
-          {/* Monumental Typographic Title Block */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="space-y-3 max-w-3xl">
-              <div className="flex items-center gap-2 text-xs text-[#6B665D] flex-wrap">
-                <span className="font-semibold" style={{ color: palette.accent }}>
-                  {TOP_CAMPAIGN_MOTTO}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{state.associationName}</span>
-                <span aria-hidden="true">·</span>
-                <span>{state.electionDate}</span>
-              </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+            <div className="space-y-2.5 max-w-2xl">
+              {!isPublicLanding && (
+                <div className="text-xs font-medium text-[#6B665D]">
+                  {state.associationName} · {state.electionDate}
+                </div>
+              )}
 
               <h1
                 className="text-3xl md:text-5xl font-semibold tracking-tight leading-[1.12]"
@@ -498,61 +444,46 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                 {state.candidateName}
               </h1>
 
-              <p
-                className="text-sm md:text-base font-semibold"
-                style={{ color: palette.accent }}
-              >
-                {state.roleTitle} · {state.candidateSubtitle}
+              <p className="text-sm md:text-base font-medium" style={{ color: palette.accent }}>
+                {state.roleTitle} — {state.candidateSubtitle}
               </p>
 
               <p
-                className="text-lg md:text-2xl italic leading-snug pt-1"
-                style={{
-                  fontFamily: font.displayFamily,
-                  color: palette.primary,
-                  textWrap: 'balance',
-                }}
+                className="text-lg md:text-xl italic leading-snug pt-1 text-[#2C2924]"
+                style={{ fontFamily: font.displayFamily }}
               >
                 « {state.slogan} »
               </p>
             </div>
 
-            <div className="shrink-0 self-start md:self-center">
+            <div className="shrink-0">
               <ProsmedEmblem
                 logoUrl={state.logoUrl}
                 primaryColor={palette.primary}
                 accentColor={palette.accent}
-                size={84}
+                size={76}
               />
-            </div>
-          </div>
-
-          {/* Poetic Couplet Strip */}
-          <div className="pt-4 border-t border-black/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <p
-              className="text-sm md:text-base italic text-[#3F3B34]"
-              style={{ fontFamily: font.displayFamily }}
-            >
-              « {POETIC_COUPLET_LINE_1} {POETIC_COUPLET_LINE_2} »
-            </p>
-            <div className="text-xs text-[#6B665D] tabular-nums shrink-0">
-              {state.pillars.length} engagements · {state.roadmap.length} objectifs ·{' '}
-              {state.partnerTargets.length} partenaires ciblés
             </div>
           </div>
         </div>
       </header>
 
-      {/* Interactive Chapter Navigation Rail (Single-line horizontal tabs) */}
+      {/* Clean Single-Line Sticky Chapter Navigation */}
       <nav
-        aria-label="Chapitres du programme"
+        aria-label="Navigation du programme"
         className="no-print sticky top-16 z-20 border-b border-black/10 backdrop-blur-sm"
         style={{ backgroundColor: `${palette.surface}F2` }}
       >
-        <div className="max-w-5xl mx-auto px-4 md:px-6 overflow-x-auto">
-          <div className="flex items-center gap-1.5 py-2.5 min-w-max">
+        <div className="max-w-4xl mx-auto px-4 md:px-6 overflow-x-auto">
+          <div className="flex items-center gap-1 py-2.5 min-w-max">
             {CHAPTERS.map((ch) => {
               const active = activeChapter === ch.id;
+              const label =
+                ch.id === 'ecrire' && adminSignedIn
+                  ? unreadCount > 0
+                    ? `Messages (${unreadCount})`
+                    : `Messages (${messages.length})`
+                  : ch.label;
               return (
                 <button
                   key={ch.id}
@@ -565,8 +496,8 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                   }`}
                   style={active ? { backgroundColor: palette.primary } : undefined}
                 >
-                  <span className="tabular-nums opacity-75 mr-1.5">{ch.num}.</span>
-                  {ch.label}
+                  <span className="tabular-nums opacity-75 mr-1">{ch.num}.</span>
+                  {label}
                 </button>
               );
             })}
@@ -574,937 +505,585 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         </div>
       </nav>
 
-      {/* Main Interactive Editorial Content */}
-      <main className="max-w-5xl mx-auto px-6 py-10 md:py-14 space-y-16">
-        {/* =============================================================== */}
-        {/* 01. VISION, HOMMAGE & PARCOURS (Interactive 3-Tab Reader)       */}
-        {/* =============================================================== */}
-        <section id="programme-vision" className="scroll-mt-32 space-y-6 pb-14 border-b border-black/10">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                01. Identité & vision
-              </div>
-              <h2
-                className="text-2xl md:text-3xl font-semibold"
-                style={{ fontFamily: font.displayFamily, color: palette.primary }}
-              >
-                Comprendre notre démarche pour la 106
-              </h2>
-            </div>
-
-            {/* Interactive Segmented Control */}
-            <div
-              role="tablist"
-              aria-label="Volet de présentation"
-              className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EAE5DC] self-start sm:self-auto"
-            >
-              {(
-                [
-                  { id: 'vision', label: 'Notre vision' },
-                  { id: 'hommage', label: 'Hommage 106' },
-                  { id: 'parcours', label: 'Parcours & leçons' },
-                ] as { id: VisionTab; label: string }[]
-              ).map((tab) => {
-                const active = visionTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => setVisionTab(tab.id)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-white text-[#112545] shadow-xs'
-                        : 'text-[#5C5850] hover:text-[#112545]'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {visionTab === 'vision' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start pt-2">
-              <div className="lg:col-span-8 space-y-6">
-                <p className="text-base leading-[1.82] max-w-prose opacity-95 whitespace-pre-line first-letter:text-5xl first-letter:font-serif first-letter:font-semibold first-letter:float-left first-letter:mr-3 first-letter:leading-none">
-                  {state.visionStatement}
-                </p>
-
-                <blockquote className="py-5 border-y border-black/10 space-y-2 max-w-prose">
-                  <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                    Notre responsabilité
-                  </div>
-                  <p
-                    className="text-lg md:text-xl italic font-medium leading-snug"
-                    style={{ fontFamily: font.displayFamily, color: palette.primary }}
-                  >
-                    « {EXTERNAL_RELATIONS_VITRINE_QUOTE} »
-                  </p>
-                </blockquote>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <SceneVoiceBar
-                    sceneId="candidate"
-                    label="Écouter la présentation"
-                    entry={sceneVoices.candidate}
-                    primaryColor={palette.primary}
-                    accentColor={palette.accent}
-                    readOnly
-                    onSave={onSaveSceneVoice}
-                    onRemove={onRemoveSceneVoice}
-                    onNotify={onNotify}
-                  />
-                </div>
-              </div>
-
-              <aside className="lg:col-span-4 bg-white border border-black/10 rounded-lg p-5 space-y-4">
-                <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                  Repères de la candidature
-                </div>
-                <dl className="divide-y divide-black/10 text-sm">
-                  <div className="py-2.5 first:pt-0">
-                    <dt className="text-xs text-[#6B665D]">Candidat</dt>
-                    <dd className="font-semibold mt-0.5" style={{ color: palette.primary }}>
-                      {state.candidateName}
-                    </dd>
-                  </div>
-                  <div className="py-2.5">
-                    <dt className="text-xs text-[#6B665D]">Poste visé</dt>
-                    <dd className="font-medium mt-0.5">{state.roleTitle}</dd>
-                  </div>
-                  <div className="py-2.5">
-                    <dt className="text-xs text-[#6B665D]">Promotion</dt>
-                    <dd className="font-medium mt-0.5">{state.candidateSubtitle}</dd>
-                  </div>
-                  <div className="py-2.5 last:pb-0">
-                    <dt className="text-xs text-[#6B665D]">Échéance</dt>
-                    <dd className="font-medium mt-0.5">{state.electionDate}</dd>
-                  </div>
-                </dl>
-                {voiceNoteUrl && (
-                  <div className="pt-2 border-t border-black/10">
-                    <VoiceNotePlayer
-                      audioUrl={voiceNoteUrl}
-                      title={state.voiceNoteTitle}
-                      subtitle={state.voiceNoteSubtitle}
-                      fileName={voiceNoteFileName ?? undefined}
-                      primaryColor={palette.primary}
-                      accentColor={palette.accent}
-                    />
-                  </div>
-                )}
-              </aside>
-            </div>
-          )}
-
-          {visionTab === 'hommage' && (
-            <div
-              className="rounded-lg px-6 py-10 md:px-12 md:py-12 text-center space-y-5"
-              style={{
-                backgroundColor: palette.darkCanvas,
-                color: '#F8F5EE',
-              }}
-            >
-              <div className="flex justify-center">
-                <ProsmedEmblem
-                  logoUrl={state.logoUrl}
-                  primaryColor={palette.primary}
-                  accentColor={palette.accent}
-                  size={60}
-                  inverted
-                />
-              </div>
-              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                {GRATITUDE_KICKER}
-              </div>
-              <h3
-                className="text-2xl md:text-3xl font-semibold text-white"
-                style={{ fontFamily: font.displayFamily }}
-              >
-                {GRATITUDE_TITLE}
-              </h3>
-              <div className="w-20 h-px mx-auto" style={{ backgroundColor: palette.accent }} />
-              <div
-                className="max-w-2xl mx-auto space-y-2.5 text-base md:text-lg italic leading-relaxed"
-                style={{ fontFamily: font.displayFamily }}
-              >
-                {GRATITUDE_LINES.map((line, i) => {
-                  const isFinal = i >= GRATITUDE_LINES.length - 2;
-                  return (
-                    <p
-                      key={line}
-                      className={isFinal ? 'font-semibold pt-2' : 'opacity-90'}
-                      style={isFinal ? { color: palette.accent } : undefined}
-                    >
-                      {line}
-                    </p>
-                  );
-                })}
-              </div>
-              <div className="pt-2 flex justify-center">
-                <SceneVoiceBar
-                  sceneId="gratitude"
-                  label="Écouter cet hommage"
-                  entry={sceneVoices.gratitude}
-                  primaryColor={palette.primary}
-                  accentColor={palette.accent}
-                  inverted
-                  readOnly
-                  onSave={onSaveSceneVoice}
-                  onRemove={onRemoveSceneVoice}
-                  onNotify={onNotify}
-                />
-              </div>
-            </div>
-          )}
-
-          {visionTab === 'parcours' && currentJourneyStory && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-1">
-              {/* Clickable numbered milestone index (Pure typography, zero photos) */}
-              <div className="lg:col-span-5 divide-y divide-black/10 border-y border-black/10">
-                {journeyStories.map((story, idx) => {
-                  const active = idx === activeJourneyIdx;
-                  return (
-                    <button
-                      key={story.id}
-                      type="button"
-                      onClick={() => setActiveJourneyIdx(idx)}
-                      className={`w-full text-left px-3 py-3 flex items-baseline gap-3 transition-colors cursor-pointer ${
-                        active ? 'bg-white' : 'hover:bg-black/[0.03]'
-                      }`}
-                    >
-                      <span
-                        className="text-xs font-semibold tabular-nums shrink-0"
-                        style={{ color: active ? palette.accent : '#7A746A' }}
-                      >
-                        {String(idx + 1).padStart(2, '0')}
-                      </span>
-                      <div className="min-w-0">
-                        <div
-                          className="text-sm font-semibold truncate"
-                          style={{ color: active ? palette.primary : palette.ink }}
-                        >
-                          {story.title}
-                        </div>
-                        <div className="text-xs text-[#6B665D] truncate">{story.chapter}</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Active milestone detail card */}
-              <article className="lg:col-span-7 bg-white border border-black/10 rounded-lg p-6 md:p-8 space-y-5">
-                <div className="flex items-center justify-between gap-4 text-xs text-[#6B665D]">
-                  <span className="font-semibold" style={{ color: palette.accent }}>
-                    Étape {String(activeJourneyIdx + 1).padStart(2, '0')} /{' '}
-                    {String(journeyStories.length).padStart(2, '0')} · {currentJourneyStory.chapter}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActiveJourneyIdx((i) => (i - 1 + journeyStories.length) % journeyStories.length)
-                      }
-                      aria-label="Étape précédente"
-                      className="p-1.5 rounded-md border border-black/15 hover:bg-[#FAF9F6] cursor-pointer"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveJourneyIdx((i) => (i + 1) % journeyStories.length)}
-                      aria-label="Étape suivante"
-                      className="p-1.5 rounded-md border border-black/15 hover:bg-[#FAF9F6] cursor-pointer"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <h3
-                  className="text-xl md:text-2xl font-semibold leading-snug"
-                  style={{ fontFamily: font.displayFamily, color: palette.primary }}
-                >
-                  {currentJourneyStory.title}
-                </h3>
-
-                <p className="text-base leading-[1.78] text-[#3B3832]">
-                  {currentJourneyStory.story}
-                </p>
-
-                <div className="pt-4 border-t border-black/10 space-y-1">
-                  <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                    Ce que cela apporte à la 106
-                  </div>
-                  <p
-                    className="text-base italic font-medium"
-                    style={{ fontFamily: font.displayFamily, color: palette.primary }}
-                  >
-                    {currentJourneyStory.lesson}
-                  </p>
-                </div>
-
-                <SceneVoiceBar
-                  sceneId="journey"
-                  label="Écouter le récit du parcours"
-                  entry={sceneVoices.journey}
-                  primaryColor={palette.primary}
-                  accentColor={palette.accent}
-                  readOnly
-                  onSave={onSaveSceneVoice}
-                  onRemove={onRemoveSceneVoice}
-                  onNotify={onNotify}
-                />
-              </article>
-            </div>
-          )}
-        </section>
-
-        {/* =============================================================== */}
-        {/* 02. ENGAGEMENTS PRIORITAIRES (Interactive Pillar Explorer)      */}
-        {/* =============================================================== */}
-        <section id="programme-engagements" className="scroll-mt-32 space-y-6 pb-14 border-b border-black/10">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                02. Engagements prioritaires
-              </div>
-              <h2
-                className="text-2xl md:text-3xl font-semibold"
-                style={{ fontFamily: font.displayFamily, color: palette.primary }}
-              >
-                Explorez nos trois piliers d’action
-              </h2>
-            </div>
-
-            <div className="text-xs text-[#5C5850] tabular-nums">
-              {endorsedPillarIds.length > 0
-                ? `${endorsedPillarIds.length} / ${state.pillars.length} priorité${
-                    endorsedPillarIds.length > 1 ? 's' : ''
-                  } retenue${endorsedPillarIds.length > 1 ? 's' : ''}`
-                : 'Sélectionnez un pilier pour découvrir son plan détaillé'}
-            </div>
-          </div>
-
-          {/* 3 Interactive Pillar Selector Tabs */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {state.pillars.map((pillar) => {
-              const selected = activePillar?.id === pillar.id;
-              const endorsed = endorsedPillarIds.includes(pillar.id);
-              return (
-                <button
-                  key={pillar.id}
-                  type="button"
-                  onClick={() => setSelectedPillarId(pillar.id)}
-                  className={`text-left p-5 rounded-lg border transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-white shadow-xs'
-                      : 'bg-white/60 border-black/10 hover:bg-white'
-                  }`}
-                  style={selected ? { borderColor: palette.primary } : undefined}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span
-                      className="text-2xl font-semibold tabular-nums"
-                      style={{ fontFamily: font.displayFamily, color: palette.accent }}
-                    >
-                      {pillar.number}
-                    </span>
-                    {endorsed && (
-                      <span
-                        className="text-xs font-semibold inline-flex items-center gap-1"
-                        style={{ color: palette.primary }}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        Retenue
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    className="text-base font-semibold leading-snug"
-                    style={{ color: palette.primary }}
-                  >
-                    {pillar.title}
-                  </div>
-                  <p className="text-xs text-[#5C5850] mt-1.5 line-clamp-2 leading-relaxed">
-                    {pillar.summary}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Expanded Interactive Detail Stage for Active Pillar */}
-          {activePillar && (
-            <article className="bg-white border border-black/10 rounded-lg p-6 md:p-8 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-black/10">
-                <div className="space-y-1">
-                  <div className="text-xs font-semibold tabular-nums" style={{ color: palette.accent }}>
-                    Engagement {activePillar.number}
-                  </div>
-                  <h3
-                    className="text-xl md:text-2xl font-semibold"
-                    style={{ fontFamily: font.displayFamily, color: palette.primary }}
-                  >
-                    {activePillar.title}
-                  </h3>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => toggleEndorsePillar(activePillar.id)}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  style={
-                    endorsedPillarIds.includes(activePillar.id)
-                      ? {
-                          backgroundColor: palette.primary,
-                          borderColor: palette.primary,
-                          color: '#FFFFFF',
-                        }
-                      : {
-                          backgroundColor: '#FFFFFF',
-                          borderColor: `${palette.primary}40`,
-                          color: palette.primary,
-                        }
-                  }
-                >
-                  <Bookmark className="w-3.5 h-3.5" />
-                  {endorsedPillarIds.includes(activePillar.id)
-                    ? 'Priorité soutenue'
-                    : 'Soutenir cette priorité'}
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-                <div className="md:col-span-5 space-y-1.5">
-                  <div className="text-xs font-semibold text-[#6B665D]">Objectif clé</div>
-                  <p className="text-base font-medium leading-relaxed" style={{ color: palette.primary }}>
-                    {activePillar.summary}
-                  </p>
-                </div>
-                <div className="md:col-span-7 space-y-1.5">
-                  <div className="text-xs font-semibold text-[#6B665D]">
-                    Mise en œuvre concrète pour la 106
-                  </div>
-                  <p className="text-sm md:text-base text-[#4A4640] leading-[1.78]">
-                    {activePillar.details}
-                  </p>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-black/10 flex flex-wrap items-center justify-between gap-3">
-                <SceneVoiceBar
-                  sceneId="pillars"
-                  label="Écouter les engagements"
-                  entry={sceneVoices.pillars}
-                  primaryColor={palette.primary}
-                  accentColor={palette.accent}
-                  readOnly
-                  onSave={onSaveSceneVoice}
-                  onRemove={onRemoveSceneVoice}
-                  onNotify={onNotify}
-                />
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const idx = state.pillars.findIndex((p) => p.id === activePillar.id);
-                      const prev =
-                        state.pillars[(idx - 1 + state.pillars.length) % state.pillars.length];
-                      if (prev) setSelectedPillarId(prev.id);
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    Précédent
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const idx = state.pillars.findIndex((p) => p.id === activePillar.id);
-                      const next = state.pillars[(idx + 1) % state.pillars.length];
-                      if (next) setSelectedPillarId(next.id);
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] cursor-pointer"
-                  >
-                    Suivant
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            </article>
-          )}
-        </section>
-
-        {/* =============================================================== */}
-        {/* 03. FEUILLE DE ROUTE & OBJECTIFS (Interactive Stepper / Full)   */}
-        {/* =============================================================== */}
-        <section id="programme-objectifs" className="scroll-mt-32 space-y-6 pb-14 border-b border-black/10">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                03. Nos objectifs
-              </div>
-              <h2
-                className="text-2xl md:text-3xl font-semibold"
-                style={{ fontFamily: font.displayFamily, color: palette.primary }}
-              >
-                Des étapes concrètes et réalisables
-              </h2>
-            </div>
-
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EAE5DC] self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={() => setRoadmapMode('stepper')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  roadmapMode === 'stepper'
-                    ? 'bg-white text-[#112545] shadow-xs'
-                    : 'text-[#5C5850] hover:text-[#112545]'
-                }`}
-              >
-                Étape par étape
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoadmapMode('all')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  roadmapMode === 'all'
-                    ? 'bg-white text-[#112545] shadow-xs'
-                    : 'text-[#5C5850] hover:text-[#112545]'
-                }`}
-              >
-                Vue complète
-              </button>
-            </div>
-          </div>
-
-          {roadmapMode === 'stepper' && activeRoadmapStep ? (
-            <div className="space-y-4">
-              {/* Clickable milestone bar */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {state.roadmap.map((step, idx) => {
-                  const active = idx === activeRoadmapIdx;
-                  return (
-                    <button
-                      key={step.id}
-                      type="button"
-                      onClick={() => setActiveRoadmapIdx(idx)}
-                      className={`text-left px-4 py-3 rounded-lg border transition-colors cursor-pointer ${
-                        active ? 'bg-white shadow-xs' : 'bg-white/55 border-black/10 hover:bg-white'
-                      }`}
-                      style={active ? { borderColor: palette.primary } : undefined}
-                    >
-                      <div
-                        className="text-xs font-semibold tabular-nums"
-                        style={{ color: palette.accent }}
-                      >
-                        {step.period}
-                      </div>
-                      <div
-                        className="text-sm font-semibold mt-0.5 truncate"
-                        style={{ color: palette.primary }}
-                      >
-                        {step.title}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Active step details */}
-              <div className="bg-white border border-black/10 rounded-lg p-6 md:p-8 space-y-4">
-                <div className="flex items-center justify-between gap-4">
-                  <span
-                    className="text-xs font-semibold tabular-nums"
-                    style={{ color: palette.accent }}
-                  >
-                    {activeRoadmapStep.period} · Étape {activeRoadmapIdx + 1} sur{' '}
-                    {state.roadmap.length}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={activeRoadmapIdx === 0}
-                      onClick={() => setActiveRoadmapIdx((i) => Math.max(0, i - 1))}
-                      className="p-1.5 rounded-md border border-black/15 hover:bg-[#FAF9F6] disabled:opacity-40 cursor-pointer"
-                      aria-label="Objectif précédent"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={activeRoadmapIdx >= state.roadmap.length - 1}
-                      onClick={() =>
-                        setActiveRoadmapIdx((i) => Math.min(state.roadmap.length - 1, i + 1))
-                      }
-                      className="p-1.5 rounded-md border border-black/15 hover:bg-[#FAF9F6] disabled:opacity-40 cursor-pointer"
-                      aria-label="Objectif suivant"
-                    >
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <h3
-                  className="text-xl md:text-2xl font-semibold"
-                  style={{ fontFamily: font.displayFamily, color: palette.primary }}
-                >
-                  {activeRoadmapStep.title}
-                </h3>
-
-                <p className="text-base text-[#4A4640] leading-[1.8] max-w-prose">
-                  {activeRoadmapStep.action}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="divide-y divide-black/10 border-y border-black/10">
-              {state.roadmap.map((step) => (
-                <div key={step.id} className="py-5 grid grid-cols-1 sm:grid-cols-12 gap-3">
-                  <div
-                    className="sm:col-span-3 text-xs font-semibold tabular-nums pt-0.5"
-                    style={{ color: palette.accent }}
-                  >
-                    {step.period}
-                  </div>
-                  <div className="sm:col-span-9 space-y-1">
-                    <div className="text-base font-semibold" style={{ color: palette.primary }}>
-                      {step.title}
-                    </div>
-                    <p className="text-sm text-[#5C5850] leading-relaxed">{step.action}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <p
-            className="text-base md:text-lg italic font-medium pt-1"
-            style={{ fontFamily: font.displayFamily, color: palette.primary }}
-          >
-            « {OBJECTIVES_CLOSING_SLOGAN} »
-          </p>
-        </section>
-
-        {/* =============================================================== */}
-        {/* 04. PARTENAIRES SOLLICITÉS (Interactive Filter & Explorer)      */}
-        {/* =============================================================== */}
-        <section id="programme-partenaires" className="scroll-mt-32 space-y-6 pb-14 border-b border-black/10">
-          <div className="space-y-2">
+      {/* Streamlined Editorial Main Content */}
+      <main className="max-w-4xl mx-auto px-6 py-10 md:py-14 space-y-14">
+        {/* 01. VISION */}
+        <section id="programme-vision" className="scroll-mt-32 space-y-6 pb-12 border-b border-black/10">
+          <div className="space-y-1">
             <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-              04. Écosystème ciblé
+              01. Vision
             </div>
             <h2
               className="text-2xl md:text-3xl font-semibold"
               style={{ fontFamily: font.displayFamily, color: palette.primary }}
             >
-              Partenaires sollicités pour la Promotion 106
+              Au service de la Promotion 106
             </h2>
+          </div>
+
+          <p className="text-base leading-[1.82] max-w-prose text-[#2C2924] whitespace-pre-line">
+            {state.visionStatement}
+          </p>
+
+          <blockquote className="py-4 border-y border-black/10 max-w-prose">
             <p
-              className="text-base italic max-w-2xl"
+              className="text-lg md:text-xl italic leading-snug"
               style={{ fontFamily: font.displayFamily, color: palette.primary }}
             >
-              {PARTNERS_INTRO}
+              « {EXTERNAL_RELATIONS_VITRINE_QUOTE} »
             </p>
-          </div>
+          </blockquote>
 
-          {/* Interactive Filter Bar & Search */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#EAE5DC]">
-              {(
-                [
-                  { id: 'all', label: `Tous (${classifiedPartners.length})` },
-                  { id: 'sante', label: 'Santé & Institutions' },
-                  { id: 'finance', label: 'Finance & Mobile Money' },
-                  { id: 'entreprises', label: 'Entreprises' },
-                ] as { id: PartnerCategory; label: string }[]
-              ).map((cat) => {
-                const active = partnerCategory === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setPartnerCategory(cat.id)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-white text-[#112545] shadow-xs'
-                        : 'text-[#5C5850] hover:text-[#112545]'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="relative w-full md:w-64">
-              <Search className="w-3.5 h-3.5 text-[#6B665D] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={partnerQuery}
-                onChange={(e) => setPartnerQuery(e.target.value)}
-                placeholder="Filtrer un partenaire…"
-                aria-label="Filtrer un partenaire"
-                className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-black/15 rounded-lg focus:outline-none focus:border-[#112545]"
+          {voiceNoteUrl && (
+            <div className="max-w-md pt-1">
+              <VoiceNotePlayer
+                audioUrl={voiceNoteUrl}
+                title={state.voiceNoteTitle}
+                subtitle={state.voiceNoteSubtitle}
+                fileName={voiceNoteFileName ?? undefined}
+                primaryColor={palette.primary}
+                accentColor={palette.accent}
               />
             </div>
-          </div>
-
-          {/* Expandable Partner Directory */}
-          {filteredPartners.length > 0 ? (
-            <div className="divide-y divide-black/10 border-y border-black/10 bg-white rounded-lg overflow-hidden">
-              {filteredPartners.map((partner) => {
-                const isOpen = expandedPartner === partner.name;
-                return (
-                  <div key={partner.name}>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedPartner(isOpen ? null : partner.name)}
-                      className="w-full px-4 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-[#FAF9F6] transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold" style={{ color: palette.primary }}>
-                          {partner.name}
-                        </div>
-                        <div className="text-xs text-[#6B665D] mt-0.5">{partner.categoryLabel}</div>
-                      </div>
-                      <ChevronDown
-                        className={`w-4 h-4 text-[#6B665D] shrink-0 transition-transform duration-150 ${
-                          isOpen ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-                    {isOpen && (
-                      <div className="px-4 pb-4 pt-0.5 text-sm text-[#4A4640] leading-relaxed bg-[#FAF9F6]">
-                        <span className="font-semibold text-xs block mb-1" style={{ color: palette.accent }}>
-                          Axe de collaboration envisagé
-                        </span>
-                        {partner.focus}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="py-8 text-center text-sm text-[#6B665D] bg-white border border-black/10 rounded-lg">
-              Aucun partenaire ne correspond à « {partnerQuery} ».
-            </div>
           )}
-        </section>
 
-        {/* =============================================================== */}
-        {/* 05. BOÎTE À IDÉES & DIALOGUE AVEC LA 106                        */}
-        {/* =============================================================== */}
-        <section id="programme-participer" className="scroll-mt-32 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-          <div className="lg:col-span-7 space-y-5">
-            <div className="space-y-1">
-              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                05. Construire ensemble
-              </div>
-              <h2
-                className="text-2xl md:text-3xl font-semibold"
-                style={{ fontFamily: font.displayFamily, color: palette.primary }}
-              >
-                Proposer une idée ou poser une question
-              </h2>
-              <p className="text-sm text-[#5C5850] leading-relaxed">
-                Un partenaire à suggérer, une attente pour la fin de promo ou une question sur le programme ? Partagez-la directement avec l’équipe de campagne.
-              </p>
-            </div>
-
-            <form
-              onSubmit={handleSaveIdea}
-              className="bg-white border border-black/10 rounded-lg p-5 md:p-6 space-y-4"
+          {/* Optional collapsible Hommage 106 (keeps the page light & uncluttered) */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowHommage((v) => !v)}
+              aria-expanded={showHommage}
+              className="inline-flex items-center gap-2 text-xs font-semibold transition-opacity hover:opacity-75 cursor-pointer"
+              style={{ color: palette.primary }}
             >
-              <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[#5C5850]">Thème</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {IDEA_THEMES.map((theme) => {
-                    const active = ideaTheme === theme;
-                    return (
-                      <button
-                        key={theme}
-                        type="button"
-                        onClick={() => setIdeaTheme(theme)}
-                        className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
-                          active
-                            ? 'text-white'
-                            : 'bg-[#FAF9F6] text-[#4A4640] border-black/10 hover:border-black/25'
-                        }`}
-                        style={
-                          active
-                            ? { backgroundColor: palette.primary, borderColor: palette.primary }
-                            : undefined
-                        }
-                      >
-                        {theme}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <span>{showHommage ? 'Masquer l’hommage à la 106' : 'Lire le mot à la Promotion 106'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showHommage ? 'rotate-180' : ''}`}
+              />
+            </button>
 
-              <div className="space-y-1.5">
-                <label htmlFor="idea-author" className="block text-xs font-semibold text-[#5C5850]">
-                  Votre prénom (facultatif)
-                </label>
-                <input
-                  id="idea-author"
-                  type="text"
-                  value={ideaAuthor}
-                  onChange={(e) => setIdeaAuthor(e.target.value)}
-                  placeholder="Ex. Aminata · Promo 106"
-                  className="w-full px-3 py-2 text-sm bg-[#FAF9F6] border border-black/15 rounded-md focus:outline-none focus:border-[#112545]"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="idea-message" className="block text-xs font-semibold text-[#5C5850]">
-                  Votre proposition ou question
-                </label>
-                <textarea
-                  id="idea-message"
-                  rows={3}
-                  value={ideaMessage}
-                  onChange={(e) => setIdeaMessage(e.target.value)}
-                  placeholder="Écrivez votre idée pour les Relations Extérieures de la 106…"
-                  className="w-full px-3 py-2 text-sm bg-[#FAF9F6] border border-black/15 rounded-md focus:outline-none focus:border-[#112545] resize-y"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 cursor-pointer"
-                  style={{ backgroundColor: palette.primary }}
+            {showHommage && (
+              <div
+                className="mt-4 rounded-lg px-6 py-7 space-y-3"
+                style={{ backgroundColor: palette.darkCanvas, color: '#F8F5EE' }}
+              >
+                <h3
+                  className="text-lg md:text-xl font-semibold text-white"
+                  style={{ fontFamily: font.displayFamily }}
                 >
-                  <Send className="w-3.5 h-3.5" />
-                  Enregistrer ma proposition
-                </button>
-                <a
-                  href={mailtoHref}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors hover:bg-[#FAF9F6]"
-                  style={{ borderColor: `${palette.primary}35`, color: palette.primary }}
+                  {GRATITUDE_TITLE}
+                </h3>
+                <div
+                  className="space-y-2 text-sm md:text-base italic leading-relaxed max-w-prose"
+                  style={{ fontFamily: font.displayFamily }}
                 >
-                  <Mail className="w-3.5 h-3.5" />
-                  Envoyer par e-mail
-                </a>
-                <button
-                  type="button"
-                  onClick={handleCopyIdeaForWhatsApp}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors hover:bg-[#FAF9F6] cursor-pointer"
-                  style={{ borderColor: `${palette.primary}35`, color: palette.primary }}
-                >
-                  {copiedIdeaToast ? (
-                    <Check className="w-3.5 h-3.5" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  {copiedIdeaToast ? 'Message copié' : 'Copier pour WhatsApp'}
-                </button>
-              </div>
-            </form>
-
-            {savedIdeas.length > 0 && (
-              <div className="space-y-2.5 pt-2">
-                <div className="text-xs font-semibold text-[#6B665D]">
-                  Vos propositions enregistrées ({savedIdeas.length})
-                </div>
-                <div className="divide-y divide-black/10 border border-black/10 bg-white rounded-lg">
-                  {savedIdeas.map((idea) => (
-                    <div key={idea.id} className="p-4 flex items-start justify-between gap-3">
-                      <div className="space-y-1 min-w-0">
-                        <div className="text-xs text-[#6B665D]">
-                          <span className="font-semibold" style={{ color: palette.accent }}>
-                            {idea.theme}
-                          </span>{' '}
-                          · {idea.author} · {idea.createdAt}
-                        </div>
-                        <p className="text-sm text-[#2C2924] leading-relaxed">{idea.message}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSavedIdeas((prev) => prev.filter((item) => item.id !== idea.id))
-                        }
-                        aria-label="Supprimer cette proposition"
-                        className="p-1.5 text-[#7D2E2E] hover:bg-[#FAF3F3] rounded-md shrink-0 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                  {GRATITUDE_LINES.map((line, i) => (
+                    <p
+                      key={line}
+                      className={i >= GRATITUDE_LINES.length - 2 ? 'font-semibold pt-1' : 'opacity-90'}
+                      style={
+                        i >= GRATITUDE_LINES.length - 2 ? { color: palette.accent } : undefined
+                      }
+                    >
+                      {line}
+                    </p>
                   ))}
                 </div>
               </div>
             )}
           </div>
-
-          {/* Right Contact, Vote Callout & Direct PDF Box */}
-          <aside className="lg:col-span-5 space-y-5">
-            <div
-              className="rounded-lg p-6 space-y-4"
-              style={{ backgroundColor: palette.darkCanvas, color: '#F8F5EE' }}
-            >
-              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
-                Rendez-vous électoral
-              </div>
-              <h3
-                className="text-2xl font-semibold text-white leading-snug"
-                style={{ fontFamily: font.displayFamily }}
-              >
-                {state.voteCallout}
-              </h3>
-              <p className="text-sm text-white/80 leading-relaxed">
-                {state.electionDate} · {state.candidateSubtitle}
-              </p>
-              <div className="pt-2 border-t border-white/15 space-y-2 text-sm">
-                <a
-                  href={`mailto:${state.contactEmail}`}
-                  className="flex items-center gap-2 text-white hover:underline"
-                >
-                  <Mail className="w-4 h-4 shrink-0" style={{ color: palette.accent }} />
-                  <span>{state.contactEmail}</span>
-                </a>
-                <div className="text-white/75 text-xs">{state.contactHandle}</div>
-              </div>
-            </div>
-
-            <div className="bg-white border border-black/10 rounded-lg p-5 space-y-3 no-print">
-              <div className="text-xs font-semibold text-[#6B665D]">
-                Accès rapide & partage
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleDownloadPdf}
-                  disabled={generatingPdf}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-md text-white transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
-                  style={{ backgroundColor: palette.primary }}
-                >
-                  <FileDown className="w-3.5 h-3.5" />
-                  {generatingPdf ? 'Création…' : 'Télécharger le PDF'}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyWebLink}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-md border transition-colors hover:bg-[#FAF9F6] cursor-pointer"
-                  style={{ borderColor: `${palette.primary}35`, color: palette.primary }}
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedLink ? 'Lien copié' : 'Copier le lien'}
-                </button>
-              </div>
-            </div>
-          </aside>
         </section>
+
+        {/* 02. ENGAGEMENTS (Interactive Single-Expand Accordion — Zero Duplication) */}
+        <section id="programme-engagements" className="scroll-mt-32 space-y-6 pb-12 border-b border-black/10">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold" style={{ color: palette.accent }}>
+              02. Engagements
+            </div>
+            <h2
+              className="text-2xl md:text-3xl font-semibold"
+              style={{ fontFamily: font.displayFamily, color: palette.primary }}
+            >
+              Trois priorités concrètes
+            </h2>
+          </div>
+
+          <div className="divide-y divide-black/10 border-y border-black/10 bg-white rounded-lg overflow-hidden border border-black/10">
+            {state.pillars.map((pillar) => {
+              const isOpen = openPillarId === pillar.id;
+              return (
+                <div key={pillar.id}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenPillarId(isOpen ? '' : pillar.id)}
+                    aria-expanded={isOpen}
+                    className="w-full text-left px-5 py-4 md:px-6 md:py-5 flex items-start justify-between gap-4 hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-baseline gap-4 min-w-0">
+                      <span
+                        className="text-lg font-semibold tabular-nums shrink-0"
+                        style={{ fontFamily: font.displayFamily, color: palette.accent }}
+                      >
+                        {pillar.number}
+                      </span>
+                      <div className="space-y-1 min-w-0">
+                        <h3
+                          className="text-base md:text-lg font-semibold leading-snug"
+                          style={{ color: palette.primary }}
+                        >
+                          {pillar.title}
+                        </h3>
+                        <p className="text-sm text-[#5C5850] leading-relaxed">
+                          {pillar.summary}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 shrink-0 mt-1 text-[#6B665D] transition-transform ${
+                        isOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {isOpen && (
+                    <div className="px-5 pb-5 pt-1 md:px-6 md:pb-6 pl-14 md:pl-16 border-t border-black/5 bg-[#FCFBF8]">
+                      <p className="text-sm md:text-base text-[#3B3832] leading-[1.78] max-w-prose">
+                        {pillar.details}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 03. PLAN D'ACTION & PARTENAIRES */}
+        <section id="programme-plan" className="scroll-mt-32 space-y-10 pb-12 border-b border-black/10">
+          {/* Interactive Roadmap Steps */}
+          <div className="space-y-5">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold" style={{ color: palette.accent }}>
+                03. Plan d’action & partenaires
+              </div>
+              <h2
+                className="text-2xl md:text-3xl font-semibold"
+                style={{ fontFamily: font.displayFamily, color: palette.primary }}
+              >
+                Feuille de route du mandat
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {state.roadmap.map((step, idx) => {
+                const active = idx === activeStepIdx;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    onClick={() => setActiveStepIdx(idx)}
+                    className={`text-left px-4 py-3.5 rounded-lg border transition-colors cursor-pointer ${
+                      active ? 'bg-white' : 'bg-white/50 border-black/10 hover:bg-white'
+                    }`}
+                    style={active ? { borderColor: palette.primary } : undefined}
+                  >
+                    <div
+                      className="text-xs font-semibold tabular-nums"
+                      style={{ color: palette.accent }}
+                    >
+                      {step.period}
+                    </div>
+                    <div
+                      className="text-sm font-semibold mt-0.5 leading-snug"
+                      style={{ color: palette.primary }}
+                    >
+                      {step.title}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeRoadmapStep && (
+              <div className="bg-white border border-black/10 rounded-lg px-5 py-5 md:px-6 md:py-6">
+                <p className="text-sm md:text-base text-[#3B3832] leading-[1.78] max-w-prose">
+                  {activeRoadmapStep.action}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Compact Filterable Partners List */}
+          <div className="space-y-4 pt-2">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+              <div className="space-y-1">
+                <h3
+                  className="text-lg md:text-xl font-semibold"
+                  style={{ fontFamily: font.displayFamily, color: palette.primary }}
+                >
+                  Partenaires ciblés
+                </h3>
+                <p className="text-sm text-[#5C5850] max-w-xl">{PARTNERS_INTRO}</p>
+              </div>
+
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#EAE5DC] self-start sm:self-auto">
+                {(
+                  [
+                    { id: 'all', label: 'Tous' },
+                    { id: 'sante', label: 'Santé' },
+                    { id: 'finance', label: 'Finance' },
+                    { id: 'entreprises', label: 'Entreprises' },
+                  ] as { id: PartnerCategory; label: string }[]
+                ).map((cat) => {
+                  const active = partnerCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setPartnerCategory(cat.id)}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'bg-white text-[#112545] shadow-xs'
+                          : 'text-[#5C5850] hover:text-[#112545]'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <ul className="divide-y divide-black/10 border-y border-black/10 bg-white rounded-lg border border-black/10">
+              {visiblePartners.map((partner) => (
+                <li
+                  key={partner.name}
+                  className="px-5 py-3.5 flex items-center justify-between gap-4 text-sm"
+                >
+                  <span className="font-medium text-[#1C1A17]">{partner.name}</span>
+                  <span className="text-xs text-[#6B665D] shrink-0">{partner.label}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        {/* 04. ÉCRIRE AU CANDIDAT (Strictly Private Drop-Box + Admin-Only Inbox) */}
+        <section id="programme-ecrire" className="scroll-mt-32 space-y-8">
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold" style={{ color: palette.accent }}>
+              04. Dialogue direct
+            </div>
+            <h2
+              className="text-2xl md:text-3xl font-semibold"
+              style={{ fontFamily: font.displayFamily, color: palette.primary }}
+            >
+              Écrire à {state.candidateName}
+            </h2>
+            <p className="text-sm text-[#5C5850] flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
+              <span>
+                Message strictement confidentiel — les autres camarades ne peuvent pas voir vos échanges.
+              </span>
+            </p>
+          </div>
+
+          {/* Private Submission Card (Write-Only for Visitors) */}
+          <div className="bg-white border border-black/10 rounded-lg p-5 md:p-7">
+            {sentConfirmation ? (
+              <div className="py-4 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-white shrink-0 mt-0.5"
+                    style={{ backgroundColor: palette.primary }}
+                  >
+                    <Check className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-base font-semibold" style={{ color: palette.primary }}>
+                      Message transmis en toute confidentialité
+                    </h3>
+                    <p className="text-sm text-[#5C5850]">
+                      Merci pour votre contribution. Seul {state.candidateName} a accès à votre message.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSentConfirmation(false)}
+                  className="text-xs font-semibold underline underline-offset-4 cursor-pointer"
+                  style={{ color: palette.primary }}
+                >
+                  Envoyer un autre message
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitMessage} className="space-y-5">
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-[#5C5850]">
+                    Sujet
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {MESSAGE_THEMES.map((item) => {
+                      const active = theme === item;
+                      return (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => setTheme(item)}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                            active
+                              ? 'text-white'
+                              : 'bg-[#FAF9F6] text-[#4A4640] border-black/10 hover:border-black/25'
+                          }`}
+                          style={
+                            active
+                              ? { backgroundColor: palette.primary, borderColor: palette.primary }
+                              : undefined
+                          }
+                        >
+                          {item}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="msg-author"
+                    className="block text-xs font-semibold text-[#5C5850]"
+                  >
+                    Votre nom <span className="font-normal text-[#7A746A]">(facultatif)</span>
+                  </label>
+                  <input
+                    id="msg-author"
+                    type="text"
+                    maxLength={80}
+                    value={author}
+                    onChange={(e) => setAuthor(e.target.value)}
+                    placeholder="Ex. Aminata D. — ou laissez vide pour rester anonyme"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-black/15 bg-[#FAF9F6] focus:bg-white focus:outline-none focus:border-[#112545]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="msg-body"
+                    className="block text-xs font-semibold text-[#5C5850]"
+                  >
+                    Votre message
+                  </label>
+                  <textarea
+                    id="msg-body"
+                    rows={4}
+                    maxLength={1500}
+                    required
+                    value={message}
+                    onChange={(e) => setMessage(e.target.value)}
+                    placeholder="Partagez une proposition, une attente pour la 106 ou posez votre question…"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-md border border-black/15 bg-[#FAF9F6] focus:bg-white focus:outline-none focus:border-[#112545] resize-y"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pt-1">
+                  <span className="text-xs text-[#7A746A] tabular-nums">
+                    {message.length} / 1500
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                    style={{ backgroundColor: palette.primary }}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {submitting ? 'Envoi…' : 'Envoyer confidentiellement'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {/* Candidate-Only Private Inbox (Strictly Verified Email: niantidiane621@gmail.com) */}
+          <div className="no-print pt-4 border-t border-black/10 space-y-4">
+            {!currentUser ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#6B665D]">
+                <span>Vous êtes le candidat ? Connectez-vous pour consulter les messages reçus.</span>
+                <button
+                  type="button"
+                  onClick={handleAdminSignIn}
+                  disabled={authBusy}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-md border border-black/15 bg-white hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 cursor-pointer"
+                  style={{ color: palette.primary }}
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  {authBusy ? 'Connexion…' : 'Accès candidat'}
+                </button>
+              </div>
+            ) : !adminSignedIn ? (
+              <div className="bg-white border border-black/10 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="text-[#5C5850]">
+                  Connecté avec <strong className="text-[#1C1A17]">{currentUser.email}</strong>. Seul le compte candidat ({CANDIDATE_ADMIN_EMAIL}) peut lire les messages privés.
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAdminSignIn}
+                    disabled={authBusy}
+                    className="px-3 py-1.5 font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] cursor-pointer"
+                    style={{ color: palette.primary }}
+                  >
+                    Changer de compte
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAdminSignOut}
+                    disabled={authBusy}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[#6B665D] hover:text-[#1C1A17] cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Déconnexion
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-white border border-black/15 rounded-lg overflow-hidden">
+                {/* Admin Inbox Header */}
+                <div className="px-5 py-4 border-b border-black/10 bg-[#FCFBF8] flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-2.5">
+                    <Inbox className="w-4 h-4" style={{ color: palette.accent }} />
+                    <div>
+                      <h3 className="text-sm font-semibold" style={{ color: palette.primary }}>
+                        Boîte de réception privée · {state.candidateName}
+                      </h3>
+                      <p className="text-xs text-[#6B665D] tabular-nums">
+                        {currentUser.email} · {messages.length} message
+                        {messages.length > 1 ? 's' : ''}
+                        {unreadCount > 0 ? ` (${unreadCount} non lu${unreadCount > 1 ? 's' : ''})` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex items-center gap-1 p-0.5 rounded-md bg-[#EAE5DC] text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setInboxFilter('all')}
+                        className={`px-2.5 py-1 font-semibold rounded transition-colors cursor-pointer ${
+                          inboxFilter === 'all' ? 'bg-white text-[#112545]' : 'text-[#5C5850]'
+                        }`}
+                      >
+                        Tous
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInboxFilter('new')}
+                        className={`px-2.5 py-1 font-semibold rounded transition-colors cursor-pointer ${
+                          inboxFilter === 'new' ? 'bg-white text-[#112545]' : 'text-[#5C5850]'
+                        }`}
+                      >
+                        Non lus ({unreadCount})
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAdminSignOut}
+                      disabled={authBusy}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#5C5850] hover:text-[#112545] rounded-md border border-black/10 bg-white cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Déconnexion
+                    </button>
+                  </div>
+                </div>
+
+                {/* Admin Inbox Body */}
+                {inboxLoading ? (
+                  <div className="p-6 text-sm text-[#6B665D]">Chargement des messages…</div>
+                ) : inboxError ? (
+                  <div className="p-6 text-sm text-[#7D2E2E]">{inboxError}</div>
+                ) : displayedMessages.length === 0 ? (
+                  <div className="p-6 text-sm text-[#6B665D]">
+                    {inboxFilter === 'new'
+                      ? 'Aucun message non lu.'
+                      : 'Aucun message reçu pour le moment.'}
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-black/10">
+                    {displayedMessages.map((item) => {
+                      const isNew = item.status === 'new';
+                      return (
+                        <li
+                          key={item.id}
+                          className={`px-5 py-4 space-y-2 ${isNew ? 'bg-[#FAF8F2]' : 'bg-white'}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className="font-semibold"
+                                style={{ color: palette.primary }}
+                              >
+                                {item.author || 'Camarade anonyme'}
+                              </span>
+                              <span className="text-[#8A8479]">·</span>
+                              <span style={{ color: palette.accent }}>{item.theme}</span>
+                              {isNew && (
+                                <span className="font-semibold text-[#112545]">· Nouveau</span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-3 text-[#6B665D]">
+                              <span className="tabular-nums">
+                                {formatMessageDate(item.createdAt)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleMessageRead(item)}
+                                className="inline-flex items-center gap-1 hover:text-[#112545] cursor-pointer"
+                                title={isNew ? 'Marquer comme lu' : 'Marquer comme non lu'}
+                              >
+                                <MailOpen className="w-3.5 h-3.5" />
+                                <span>{isNew ? 'Lu' : 'Non lu'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMessage(item.id)}
+                                className="hover:text-[#7D2E2E] cursor-pointer"
+                                aria-label="Supprimer ce message"
+                                title="Supprimer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <p className="text-sm text-[#2C2924] leading-relaxed whitespace-pre-line">
+                            {item.message}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Quiet Single-Line Institutional Footer */}
+        <footer className="pt-6 border-t border-black/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B665D]">
+          <span>
+            {state.associationName} · {state.candidateName}
+          </span>
+          <a
+            href={`mailto:${encodeURIComponent(state.contactEmail)}`}
+            className="hover:underline"
+            style={{ color: palette.primary }}
+          >
+            {state.contactEmail}
+          </a>
+        </footer>
       </main>
     </div>
   );

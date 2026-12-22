@@ -1,0 +1,51 @@
+{
+  "entities": {
+    "CampaignMessage": {
+      "title": "CampaignMessage",
+      "description": "Private message, idea, or question submitted by a classmate on the PROSMED 2027 interactive programme. Write-only for visitors; readable and manageable strictly by the candidate admin.",
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "string",
+          "enum": [
+            "Financement & Gala",
+            "Partenariats & Stages",
+            "Vie de promo & Social",
+            "Question au candidat"
+          ],
+          "description": "Selected campaign theme for the message."
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional name or display label provided by the classmate."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 1500,
+          "description": "Private message body addressed to Tidiane Niang."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "read"],
+          "description": "Inbox triage state managed only by the candidate."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned submission timestamp."
+        }
+      },
+      "required": ["theme", "author", "message", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/campaign_messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/CampaignMessage"
+      },
+      "description": "Confidential campaign drop-box messages. Visitors may only create valid messages; only the verified candidate admin (niantidiane621@gmail.com) may read, list, update status, or delete."
+    }
+  }
+}
