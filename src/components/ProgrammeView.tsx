@@ -40,7 +40,6 @@ import type { SceneVoiceMap } from '../utils/sceneScripts';
 import {
   auth,
   CAMPAIGN_MESSAGES_COLLECTION,
-  CANDIDATE_ADMIN_EMAIL,
   db,
   deleteCampaignMessage,
   googleProvider,
@@ -67,7 +66,7 @@ interface ProgrammeViewProps {
 }
 
 type ChapterId = 'vision' | 'engagements' | 'plan' | 'ecrire';
-type PartnerCategory = 'all' | 'sante' | 'finance' | 'entreprises';
+type PartnerCategory = 'all' | 'sante' | 'alumni' | 'finance' | 'entreprises';
 
 const CHAPTERS: { id: ChapterId; num: string; label: string }[] = [
   { id: 'vision', num: '01', label: 'Vision' },
@@ -81,6 +80,16 @@ function classifyPartner(target: string): {
   label: string;
 } {
   const lower = target.toLowerCase();
+  if (
+    lower.includes('chef de service') ||
+    lower.includes('chefs de service') ||
+    lower.includes('professeur') ||
+    lower.includes('alumni') ||
+    lower.includes('aîné') ||
+    lower.includes('aine')
+  ) {
+    return { category: 'alumni', label: 'Alumni' };
+  }
   if (
     lower.includes('banque') ||
     lower.includes('wave') ||
@@ -320,9 +329,9 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     try {
       const result = await signInWithPopup(auth, googleProvider);
       if (isCandidateAdmin(result.user)) {
-        onNotify('Bienvenue Tidiane — boîte de réception déverrouillée.');
+        onNotify('Connexion vérifiée — vos messages sont affichés.');
       } else {
-        onNotify('Ce compte n’a pas accès aux messages privés du candidat.');
+        onNotify('Connecté avec votre compte Google.');
       }
     } catch {
       onNotify('Connexion annulée.');
@@ -335,7 +344,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     setAuthBusy(true);
     try {
       await signOut(auth);
-      onNotify('Session candidat fermée.');
+      onNotify('Déconnecté.');
     } catch {
       onNotify('Impossible de fermer la session.');
     } finally {
@@ -731,6 +740,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                   [
                     { id: 'all', label: 'Tous' },
                     { id: 'sante', label: 'Santé' },
+                    { id: 'alumni', label: 'Alumni' },
                     { id: 'finance', label: 'Finance' },
                     { id: 'entreprises', label: 'Entreprises' },
                   ] as { id: PartnerCategory; label: string }[]
@@ -904,49 +914,9 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             )}
           </div>
 
-          {/* Candidate-Only Private Inbox (Strictly Verified Email: niantidiane621@gmail.com) */}
-          <div className="no-print pt-4 border-t border-black/10 space-y-4">
-            {!currentUser ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#6B665D]">
-                <span>Vous êtes le candidat ? Connectez-vous pour consulter les messages reçus.</span>
-                <button
-                  type="button"
-                  onClick={handleAdminSignIn}
-                  disabled={authBusy}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold rounded-md border border-black/15 bg-white hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 cursor-pointer"
-                  style={{ color: palette.primary }}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  {authBusy ? 'Connexion…' : 'Accès candidat'}
-                </button>
-              </div>
-            ) : !adminSignedIn ? (
-              <div className="bg-white border border-black/10 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="text-[#5C5850]">
-                  Connecté avec <strong className="text-[#1C1A17]">{currentUser.email}</strong>. Seul le compte candidat ({CANDIDATE_ADMIN_EMAIL}) peut lire les messages privés.
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleAdminSignIn}
-                    disabled={authBusy}
-                    className="px-3 py-1.5 font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] cursor-pointer"
-                    style={{ color: palette.primary }}
-                  >
-                    Changer de compte
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleAdminSignOut}
-                    disabled={authBusy}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[#6B665D] hover:text-[#1C1A17] cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Déconnexion
-                  </button>
-                </div>
-              </div>
-            ) : (
+          {/* Private Inbox — shown automatically ONLY when verified email matches Tidiane's account */}
+          {adminSignedIn && currentUser && (
+            <div className="no-print pt-4 border-t border-black/10 space-y-4">
               <div className="bg-white border border-black/15 rounded-lg overflow-hidden">
                 {/* Admin Inbox Header */}
                 <div className="px-5 py-4 border-b border-black/10 bg-[#FCFBF8] flex flex-wrap items-center justify-between gap-4">
@@ -1067,22 +1037,60 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                   </ul>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </section>
 
-        {/* Quiet Single-Line Institutional Footer */}
-        <footer className="pt-6 border-t border-black/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B665D]">
+        {/* Quiet Single-Line Institutional Footer with Discreet Account Sign-In */}
+        <footer className="pt-6 border-t border-black/10 flex flex-wrap items-center justify-between gap-3 text-xs text-[#6B665D]">
           <span>
             {state.associationName} · {state.candidateName}
           </span>
-          <a
-            href={`mailto:${encodeURIComponent(state.contactEmail)}`}
-            className="hover:underline"
-            style={{ color: palette.primary }}
-          >
-            {state.contactEmail}
-          </a>
+          <div className="flex flex-wrap items-center gap-4">
+            <a
+              href={`mailto:${encodeURIComponent(state.contactEmail)}`}
+              className="hover:underline"
+              style={{ color: palette.primary }}
+            >
+              {state.contactEmail}
+            </a>
+            {!adminSignedIn && (
+              <span className="no-print inline-flex items-center gap-2">
+                <span aria-hidden="true" className="text-black/20">·</span>
+                {currentUser ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleAdminSignIn}
+                      disabled={authBusy}
+                      className="hover:underline cursor-pointer"
+                      style={{ color: palette.primary }}
+                    >
+                      Changer de compte
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAdminSignOut}
+                      disabled={authBusy}
+                      className="text-[#7A746A] hover:text-[#1C1A17] cursor-pointer"
+                    >
+                      Déconnexion
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleAdminSignIn}
+                    disabled={authBusy}
+                    className="hover:underline cursor-pointer"
+                    style={{ color: palette.primary }}
+                  >
+                    {authBusy ? 'Connexion…' : 'Se connecter'}
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
         </footer>
       </main>
     </div>
