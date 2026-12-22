@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { ProsmedEmblem } from './ProsmedEmblem';
-import { startBackgroundMusic } from '../utils/backgroundMusic';
 
 interface ProgrammeIntroSplashProps {
   logoUrl: string | null;
@@ -10,6 +9,10 @@ interface ProgrammeIntroSplashProps {
   darkCanvas: string;
   displayFamily: string;
   associationName: string;
+  soundEnabled: boolean;
+  needsAudioGesture: boolean;
+  onToggleSound: () => void;
+  onUnlockAudio: () => void;
   onComplete: () => void;
 }
 
@@ -27,119 +30,13 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
   darkCanvas,
   displayFamily,
   associationName,
+  soundEnabled,
+  needsAudioGesture,
+  onToggleSound,
+  onUnlockAudio,
   onComplete,
 }) => {
   const [phase, setPhase] = useState<SplashPhase>('logo');
-  const [soundState, setSoundState] = useState<'playing' | 'needs-gesture' | 'muted'>('needs-gesture');
-
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const stopMusicRef = useRef<(() => void) | null>(null);
-  const startTimeRef = useRef<number>(Date.now());
-  const musicStartedRef = useRef<boolean>(false);
-  const mutedRef = useRef<boolean>(false);
-  const unmountedRef = useRef<boolean>(false);
-
-  const stopIntroMusic = useCallback(() => {
-    if (stopMusicRef.current) {
-      stopMusicRef.current();
-      stopMusicRef.current = null;
-    }
-    musicStartedRef.current = false;
-  }, []);
-
-  const launchIntroMusic = useCallback(async () => {
-    if (unmountedRef.current || mutedRef.current || musicStartedRef.current) return;
-    if (typeof window === 'undefined') return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    try {
-      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-        audioCtxRef.current = new AudioCtx();
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        await ctx.resume();
-      }
-      if (unmountedRef.current || ctx.state !== 'running' || mutedRef.current || musicStartedRef.current) {
-        if (!unmountedRef.current && ctx.state !== 'running') {
-          setSoundState('needs-gesture');
-        }
-        return;
-      }
-
-      const elapsedSec = Math.max(0, (Date.now() - startTimeRef.current) / 1000);
-      const remainingSec = Math.max(2.2, COMPLETE_MS / 1000 - elapsedSec + 0.15);
-
-      musicStartedRef.current = true;
-      stopMusicRef.current = startBackgroundMusic({
-        ctx,
-        destination: ctx.destination,
-        trackId: 'signature',
-        durationSec: remainingSec,
-        volumePercent: 68,
-        duckForVoice: false,
-        startOffsetSec: elapsedSec,
-      });
-      setSoundState('playing');
-    } catch {
-      if (!unmountedRef.current) {
-        setSoundState('needs-gesture');
-      }
-    }
-  }, []);
-
-  const handleSkip = useCallback(() => {
-    unmountedRef.current = true;
-    stopIntroMusic();
-    onComplete();
-  }, [onComplete, stopIntroMusic]);
-
-  const handleToggleSound = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      if (soundState === 'playing') {
-        mutedRef.current = true;
-        stopIntroMusic();
-        setSoundState('muted');
-      } else {
-        mutedRef.current = false;
-        void launchIntroMusic();
-      }
-    },
-    [launchIntroMusic, soundState, stopIntroMusic]
-  );
-
-  // Start cinematic soundtrack immediately (and auto-unlock on first touch/click if browser blocks autoplay)
-  useEffect(() => {
-    unmountedRef.current = false;
-    startTimeRef.current = Date.now();
-    void launchIntroMusic();
-
-    const unlockOnGesture = () => {
-      if (!unmountedRef.current && !mutedRef.current && !musicStartedRef.current) {
-        void launchIntroMusic();
-      }
-    };
-
-    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
-    window.addEventListener('keydown', unlockOnGesture, { passive: true });
-
-    return () => {
-      unmountedRef.current = true;
-      window.removeEventListener('pointerdown', unlockOnGesture);
-      window.removeEventListener('keydown', unlockOnGesture);
-      stopIntroMusic();
-      const ctx = audioCtxRef.current;
-      if (ctx && ctx.state !== 'closed') {
-        window.setTimeout(() => {
-          ctx.close().catch(() => {});
-        }, 320);
-      }
-    };
-  }, [launchIntroMusic, stopIntroMusic]);
 
   // Unhurried, serene multi-stage opening timeline
   useEffect(() => {
@@ -169,9 +66,8 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
     <div
       role="presentation"
       onClick={() => {
-        if (soundState === 'needs-gesture') {
-          mutedRef.current = false;
-          void launchIntroMusic();
+        if (soundEnabled && needsAudioGesture) {
+          onUnlockAudio();
         }
       }}
       className={`no-print fixed inset-0 z-50 flex flex-col items-center justify-center px-6 overflow-hidden transition-all duration-1000 ease-out ${
@@ -188,27 +84,25 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         }}
       />
 
-      {/* Quiet sound toggle in top-left */}
+      {/* Quiet sound toggle in top-left (active by default) */}
       <button
         type="button"
-        onClick={handleToggleSound}
-        aria-label={soundState === 'playing' ? 'Couper la musique' : 'Activer la musique'}
-        className="absolute top-6 left-6 inline-flex items-center gap-1.5 text-xs font-medium text-white/70 hover:text-white transition-colors px-3 py-1.5 rounded-md border border-white/15 bg-white/5 cursor-pointer"
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSound();
+        }}
+        aria-label={soundEnabled ? 'Couper la musique' : 'Activer la musique'}
+        className="absolute top-6 left-6 inline-flex items-center gap-1.5 text-xs font-medium text-white/75 hover:text-white transition-colors px-3 py-1.5 rounded-md border border-white/15 bg-white/5 cursor-pointer"
       >
-        {soundState === 'playing' ? (
+        {soundEnabled ? (
           <>
             <Volume2 className="w-3.5 h-3.5" style={{ color: accentColor }} />
-            <span>Musique</span>
-          </>
-        ) : soundState === 'muted' ? (
-          <>
-            <VolumeX className="w-3.5 h-3.5 text-white/55" />
-            <span>Son coupé</span>
+            <span>Son activé</span>
           </>
         ) : (
           <>
-            <Volume2 className="w-3.5 h-3.5" style={{ color: accentColor }} />
-            <span>Activer le son</span>
+            <VolumeX className="w-3.5 h-3.5 text-white/55" />
+            <span>Son coupé</span>
           </>
         )}
       </button>
@@ -218,7 +112,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          handleSkip();
+          onComplete();
         }}
         className="absolute top-6 right-6 text-xs font-medium text-white/60 hover:text-white transition-colors px-3 py-1.5 rounded-md cursor-pointer"
       >
@@ -297,15 +191,18 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         </div>
       )}
 
-      {/* Subtle tap prompt only if browser autoplay paused audio */}
-      {soundState === 'needs-gesture' && phase !== 'exiting' && (
+      {/* Subtle tap prompt only if browser autoplay paused audio on cold scan */}
+      {soundEnabled && needsAudioGesture && phase !== 'exiting' && (
         <button
           type="button"
-          onClick={handleToggleSound}
+          onClick={(e) => {
+            e.stopPropagation();
+            onUnlockAudio();
+          }}
           className="absolute bottom-8 inline-flex items-center gap-2 text-[11px] font-medium tracking-[0.14em] uppercase text-white/75 hover:text-white transition-colors px-4 py-2 rounded-full border border-white/15 bg-white/5 cursor-pointer"
         >
           <Volume2 className="w-3.5 h-3.5" style={{ color: accentColor }} />
-          <span>Toucher pour écouter la musique</span>
+          <span>Toucher l’écran pour lancer le son</span>
         </button>
       )}
     </div>

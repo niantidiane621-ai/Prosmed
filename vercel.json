@@ -4,11 +4,20 @@
   "framework": "vite",
   "rewrites": [
     {
-      "source": "/((?!assets/|src/assets/|programme-prosmed\\.pdf).*)",
+      "source": "/((?!api/|assets/|src/assets/|programme-prosmed\\.pdf).*)",
       "destination": "/index.html"
     }
   ],
   "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin-allow-popups"
+        }
+      ]
+    },
     {
       "source": "/programme-prosmed.pdf",
       "headers": [

@@ -47,13 +47,18 @@ export interface CampaignMessageDoc {
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
-// Resolve any pending top-level Google redirect sign-in on load
-void getRedirectResult(auth).catch(() => {});
+
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+export function getCurrentHostname(): string {
+  if (typeof window === 'undefined') return '';
+  return window.location.hostname || '';
+}
 
 export function isEmbeddedInIframe(): boolean {
   if (typeof window === 'undefined') return false;
@@ -62,6 +67,12 @@ export function isEmbeddedInIframe(): boolean {
   } catch {
     return true;
   }
+}
+
+export function isInAppWebView(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|WhatsApp|Line\/|MicroMessenger|Snapchat|TikTok|; wv\)/i.test(ua);
 }
 
 export function getDirectMessagesTabUrl(): string {
@@ -89,11 +100,126 @@ export interface GoogleSignInOutcome {
   code?: string;
 }
 
+export interface GoogleSignInOptions {
+  hasServerPasscode?: boolean;
+}
+
+function formatGoogleAuthError(
+  err: unknown,
+  options?: GoogleSignInOptions
+): GoogleSignInOutcome {
+  const embedded = isEmbeddedInIframe();
+  const inAppBrowser = isInAppWebView();
+  const hasPasscode = Boolean(options?.hasServerPasscode);
+  const host = getCurrentHostname();
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      status: 'error',
+      code,
+      message: `Le domaine « ${host} » n’est pas encore autorisé dans Firebase Authentication. Ajoutez ce domaine dans les paramètres Firebase pour activer la connexion Google sur ce site.`,
+    };
+  }
+
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    code === 'auth/web-storage-unsupported'
+  ) {
+    if (inAppBrowser) {
+      return {
+        status: 'error',
+        code,
+        message:
+          'Google bloque la connexion depuis ce navigateur intégré (WhatsApp / lecteur QR). Ouvrez le lien dans Chrome ou Safari puis reconnectez-vous.',
+      };
+    }
+    return {
+      status: 'error',
+      code,
+      message: embedded
+        ? hasPasscode
+          ? 'La fenêtre Google est bloquée dans cet aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
+          : 'La fenêtre Google est bloquée dans cet aperçu intégré. Ouvrez la page dans un nouvel onglet pour vous connecter.'
+        : hasPasscode
+          ? 'La fenêtre Google a été bloquée par votre navigateur. Autorisez les popups, essayez la redirection Google ou utilisez votre code secret privé.'
+          : 'La fenêtre Google a été bloquée par votre navigateur. Autorisez les popups ou cliquez sur « Redirection Google ».',
+    };
+  }
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    if (inAppBrowser) {
+      return {
+        status: 'cancelled',
+        code,
+        message:
+          'La fenêtre Google s’est fermée dans ce navigateur intégré. Ouvrez le site dans Chrome ou Safari pour vous connecter.',
+      };
+    }
+    return {
+      status: 'cancelled',
+      code,
+      message: embedded
+        ? hasPasscode
+          ? 'La fenêtre Google s’est fermée dans l’aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
+          : 'La fenêtre Google s’est fermée dans l’aperçu intégré. Ouvrez la page dans un nouvel onglet.'
+        : hasPasscode
+          ? 'Fenêtre de connexion Google fermée avant la fin. Réessayez ou utilisez le code secret privé ci-dessous.'
+          : 'Fenêtre de connexion Google fermée avant la fin. Réessayez ou cliquez sur « Redirection Google ».',
+    };
+  }
+
+  return {
+    status: 'error',
+    code,
+    message: embedded
+      ? hasPasscode
+        ? 'Connexion Google indisponible dans l’aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
+        : 'Connexion Google indisponible dans l’aperçu intégré. Ouvrez la page dans un nouvel onglet.'
+      : `Connexion Google interrompue${code ? ` (${code})` : ''}. Vérifiez que le domaine « ${host} » est autorisé sur Firebase et réessayez dans Chrome ou Safari.`,
+  };
+}
+
+let pendingRedirectPromise: Promise<GoogleSignInOutcome | null> | null = null;
+
+/**
+ * Resolves any pending top-level Google redirect sign-in and surfaces errors cleanly.
+ */
+export function consumeGoogleRedirectOutcome(
+  options?: GoogleSignInOptions
+): Promise<GoogleSignInOutcome | null> {
+  if (!pendingRedirectPromise) {
+    pendingRedirectPromise = getRedirectResult(auth)
+      .then((result): GoogleSignInOutcome | null => {
+        if (!result?.user) return null;
+        if (isCandidateAdmin(result.user)) {
+          return {
+            status: 'signed_in',
+            user: result.user,
+            message: 'Connexion vérifiée — vos messages sont affichés.',
+          };
+        }
+        return {
+          status: 'signed_in',
+          user: result.user,
+          message: `Connecté avec ${result.user.email ?? 'votre compte Google'}.`,
+        };
+      })
+      .catch((err: unknown): GoogleSignInOutcome => formatGoogleAuthError(err, options));
+  }
+  return pendingRedirectPromise;
+}
+
 /**
  * Signs in with Google via popup (never forces an iframe-breaking redirect inside embedded previews).
  */
-export async function signInCandidateWithGoogle(): Promise<GoogleSignInOutcome> {
-  const embedded = isEmbeddedInIframe();
+export async function signInCandidateWithGoogle(
+  options?: GoogleSignInOptions
+): Promise<GoogleSignInOutcome> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
     if (isCandidateAdmin(result.user)) {
@@ -109,61 +235,20 @@ export async function signInCandidateWithGoogle(): Promise<GoogleSignInOutcome> 
       message: `Connecté avec ${result.user.email ?? 'votre compte Google'}.`,
     };
   } catch (err: unknown) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code ?? '')
-        : '';
-
-    if (code === 'auth/unauthorized-domain') {
-      const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      return {
-        status: 'error',
-        code,
-        message: `Domaine non autorisé par Google (${host}). Utilisez votre code secret privé ci-dessous ou ajoutez ce domaine dans Firebase Auth.`,
-      };
-    }
-
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment' ||
-      code === 'auth/web-storage-unsupported'
-    ) {
-      return {
-        status: 'error',
-        code,
-        message: embedded
-          ? 'La fenêtre Google est bloquée dans cet aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
-          : 'La fenêtre Google a été bloquée par votre navigateur. Autorisez les popups ou utilisez le code secret privé ci-dessous.',
-      };
-    }
-
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return {
-        status: 'cancelled',
-        code,
-        message: embedded
-          ? 'La fenêtre Google s’est fermée dans l’aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
-          : 'Fenêtre de connexion Google fermée avant la fin. Réessayez ou utilisez le code secret privé ci-dessous.',
-      };
-    }
-
-    return {
-      status: 'error',
-      code,
-      message: embedded
-        ? 'Connexion Google indisponible dans l’aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
-        : `Connexion Google interrompue${code ? ` (${code})` : ''}. Utilisez le code secret privé ci-dessous.`,
-    };
+    return formatGoogleAuthError(err, options);
   }
 }
 
-export async function signInCandidateWithRedirect(): Promise<GoogleSignInOutcome> {
+export async function signInCandidateWithRedirect(
+  options?: GoogleSignInOptions
+): Promise<GoogleSignInOutcome> {
   if (isEmbeddedInIframe()) {
     return {
       status: 'error',
       code: 'iframe-blocked',
-      message:
-        'Google bloque la redirection dans un aperçu intégré. Cliquez sur « Ouvrir dans un nouvel onglet » ou utilisez votre code secret privé.',
+      message: options?.hasServerPasscode
+        ? 'Google bloque la redirection dans un aperçu intégré. Cliquez sur « Ouvrir dans un nouvel onglet » ou utilisez votre code secret privé.'
+        : 'Google bloque la redirection dans un aperçu intégré. Cliquez sur « Ouvrir dans un nouvel onglet ».',
     };
   }
   try {
@@ -173,16 +258,7 @@ export async function signInCandidateWithRedirect(): Promise<GoogleSignInOutcome
       message: 'Redirection vers Google en cours…',
     };
   } catch (err: unknown) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code?: unknown }).code ?? '')
-        : '';
-    return {
-      status: 'error',
-      code,
-      message:
-        'Redirection Google impossible ici. Utilisez votre code secret privé ci-dessous.',
-    };
+    return formatGoogleAuthError(err, options);
   }
 }
 
@@ -321,17 +397,25 @@ export interface ServerAuthStatus {
   available: boolean;
   configured: boolean;
   envLocked: boolean;
+  reason?: string;
 }
 
 export async function fetchServerAdminAuthStatus(): Promise<ServerAuthStatus> {
   try {
     const resp = await fetch('/api/admin/auth/status', { cache: 'no-store' });
     if (!resp.ok) return { available: false, configured: false, envLocked: false };
-    const data = (await resp.json()) as { configured?: boolean; envLocked?: boolean };
+    const data = (await resp.json()) as {
+      available?: boolean;
+      configured?: boolean;
+      envLocked?: boolean;
+      reason?: string;
+    };
+    const available = typeof data.available === 'boolean' ? data.available : true;
     return {
-      available: true,
+      available,
       configured: Boolean(data.configured),
       envLocked: Boolean(data.envLocked),
+      reason: typeof data.reason === 'string' ? data.reason : undefined,
     };
   } catch {
     return { available: false, configured: false, envLocked: false };

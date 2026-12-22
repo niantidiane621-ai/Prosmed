@@ -158,10 +158,32 @@ function isMessagesLocation(): boolean {
   );
 }
 
+function isPublicProgrammeLocked(): boolean {
+  if (typeof window === 'undefined') return false;
+  // Every QR code scan (/programme, #programme, ?view=programme) is strictly locked to the Programme only.
+  if (isProgrammeLocation()) return true;
+  // On public/shared hosts, block Atelier access completely by default so visitors only see the Programme.
+  const host = window.location.hostname;
+  const params = new URLSearchParams(window.location.search);
+  if (!isPrivatePreviewHost(host) && !isMessagesLocation() && params.get('atelier') !== '1') {
+    return true;
+  }
+  return false;
+}
+
+function isPublicMessagesOnly(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  const params = new URLSearchParams(window.location.search);
+  return !isPrivatePreviewHost(host) && isMessagesLocation() && params.get('atelier') !== '1';
+}
+
 export default function App() {
+  const [isLockedToProgramme] = useState<boolean>(() => isPublicProgrammeLocked());
+  const [isLockedToMessages] = useState<boolean>(() => isPublicMessagesOnly());
   const [state, setState] = useState<CampaignState>(loadInitialState);
   const [view, setView] = useState<StudioView>(() =>
-    isProgrammeLocation() ? 'programme' : isMessagesLocation() ? 'messages' : 'editor'
+    isPublicProgrammeLocked() ? 'programme' : isMessagesLocation() ? 'messages' : 'editor'
   );
   const [zoomOffset, setZoomOffset] = useState<number>(0);
   const [autoScale, setAutoScale] = useState<number>(0.78);
@@ -174,7 +196,13 @@ export default function App() {
   const [sceneVoicesLoaded, setSceneVoicesLoaded] = useState<boolean>(false);
   const [pngShareModal, setPngShareModal] = useState(false);
   const [copiedShareType, setCopiedShareType] = useState<'link' | 'msg' | null>(null);
-  const [isPublicLanding, setIsPublicLanding] = useState<boolean>(() => isProgrammeLocation());
+
+  const effectiveView: StudioView = isLockedToProgramme
+    ? 'programme'
+    : isLockedToMessages
+      ? 'messages'
+      : view;
+  const atelierBlocked = isLockedToProgramme || isLockedToMessages;
 
   const stageRef = useRef<HTMLDivElement>(null);
   const posterRef = useRef<HTMLDivElement>(null);
@@ -352,10 +380,10 @@ export default function App() {
     notify('Note vocale retirée.');
   }, [notify]);
 
-  // Listen to hash/history changes so opening #programme or /programme switches seamlessly
+  // Listen to hash/history changes while never allowing locked public visitors to leave the Programme
   useEffect(() => {
     const onRoute = () => {
-      if (isProgrammeLocation()) {
+      if (isLockedToProgramme || isProgrammeLocation()) {
         setView('programme');
       }
     };
@@ -365,7 +393,7 @@ export default function App() {
       window.removeEventListener('hashchange', onRoute);
       window.removeEventListener('popstate', onRoute);
     };
-  }, []);
+  }, [isLockedToProgramme]);
 
   // Compute responsive fit scale inside the gallery stage
   useEffect(() => {
@@ -532,35 +560,44 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#F6F4EF] text-[#1C1A17]">
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="no-print sticky top-0 z-40 h-16 px-5 lg:px-8 flex items-center justify-between gap-8 bg-[#FAF9F6]/95 backdrop-blur-sm border-b border-[#E4E0D8]">
-        {/* Zone 1: Single-element Brand Wordmark */}
-        <button
-          type="button"
-          onClick={() => {
-            setIsPublicLanding(false);
-            window.history.replaceState(null, '', window.location.pathname);
-            setView('editor');
-          }}
-          className="font-serif text-xl font-bold tracking-tight text-[#112545] whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          {isPublicLanding && view === 'programme' ? 'Faire rayonner la 106' : 'Atelier PROSMED'}
-        </button>
+        {/* Zone 1: Single-element Brand Wordmark (strictly non-Atelier when locked on QR Programme) */}
+        {atelierBlocked ? (
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className="font-serif text-xl font-bold tracking-tight text-[#112545] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Faire rayonner la 106
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              if (window.location.hash) {
+                window.history.replaceState(null, '', window.location.pathname);
+              }
+              setView('editor');
+            }}
+            className="font-serif text-xl font-bold tracking-tight text-[#112545] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Atelier PROSMED
+          </button>
+        )}
 
-        {/* Zone 2: Clean single-line text nav links */}
-        {!(isPublicLanding && view === 'programme') && (
+        {/* Zone 2: Clean single-line text nav links (completely hidden when Atelier is blocked) */}
+        {!atelierBlocked && (
           <nav
             className="hidden md:flex items-center gap-7 text-sm font-medium"
             aria-label="Navigation principale"
           >
             {navItems.map((item) => {
-              const active = view === item.id;
+              const active = effectiveView === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    if (item.id === 'programme') {
-                      window.history.replaceState(null, '', '#programme');
-                    } else if (window.location.hash) {
+                    if (window.location.hash) {
                       window.history.replaceState(null, '', window.location.pathname);
                     }
                     setView(item.id);
@@ -579,7 +616,7 @@ export default function App() {
         )}
 
         {/* Zone 3: Single context-aware primary action */}
-        {view === 'programme' ? (
+        {effectiveView === 'programme' ? (
           <button
             type="button"
             onClick={async () => {
@@ -599,6 +636,13 @@ export default function App() {
             <FileDown className="w-3.5 h-3.5 shrink-0" />
             <span>{exporting ? 'Création…' : 'Télécharger le PDF'}</span>
           </button>
+        ) : isLockedToMessages ? (
+          <a
+            href="/programme"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#112545] bg-white hover:bg-[#FAF9F6] border border-[#D8D3C9] rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>Voir le programme</span>
+          </a>
         ) : (
           <button
             type="button"
@@ -612,11 +656,11 @@ export default function App() {
         )}
       </header>
 
-      {/* Mobile View Switcher (keeps mobile clean & accessible) */}
-      {!(isPublicLanding && view === 'programme') && (
+      {/* Mobile View Switcher (completely hidden when Atelier is blocked) */}
+      {!atelierBlocked && (
         <div className="no-print md:hidden flex items-center justify-around border-b border-[#E4E0D8] bg-[#FAF9F6] px-2">
           {navItems.map((item) => {
-            const active = view === item.id;
+            const active = effectiveView === item.id;
             return (
               <button
                 key={item.id}
@@ -635,14 +679,14 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Area */}
-      {view === 'models' && (
+      {/* Main Content Area — Atelier views are strictly unmounted when locked to Programme */}
+      {!atelierBlocked && effectiveView === 'models' && (
         <main className="flex-1 no-print">
           <TemplatesGallery state={state} onSelectTemplate={handleSelectTemplate} />
         </main>
       )}
 
-      {view === 'video' && (
+      {!atelierBlocked && effectiveView === 'video' && (
         <main className="flex-1 no-print flex flex-col">
           <VideoStudioView
             state={state}
@@ -659,11 +703,11 @@ export default function App() {
         </main>
       )}
 
-      {view === 'programme' && (
+      {effectiveView === 'programme' && (
         <main className="flex-1">
           <ProgrammeView
             state={state}
-            isPublicLanding={isPublicLanding}
+            isPublicLanding={isLockedToProgramme}
             voiceNoteUrl={voiceNoteUrl}
             voiceNoteFileName={voiceNoteFileName}
             sceneVoices={sceneVoices}
@@ -671,21 +715,23 @@ export default function App() {
             onRemoveSceneVoice={handleRemoveSceneVoice}
             onNotify={notify}
             onBackToEditor={() => {
-              setIsPublicLanding(false);
-              window.history.replaceState(null, '', window.location.pathname);
+              if (isLockedToProgramme) return;
+              if (window.location.hash) {
+                window.history.replaceState(null, '', window.location.pathname);
+              }
               setView('editor');
             }}
           />
         </main>
       )}
 
-      {view === 'messages' && (
+      {effectiveView === 'messages' && (
         <main className="flex-1 no-print">
           <MessagesInboxView state={state} onNotify={notify} />
         </main>
       )}
 
-      {view === 'preview' && (
+      {!atelierBlocked && effectiveView === 'preview' && (
         <main
           ref={stageRef}
           className="flex-1 relative flex flex-col items-center justify-center bg-[#E8E4DC] min-h-[calc(100vh-64px)] p-6 print-only-root"
@@ -733,7 +779,7 @@ export default function App() {
         </main>
       )}
 
-      {view === 'editor' && (
+      {!atelierBlocked && effectiveView === 'editor' && (
         <main className="flex-1 flex flex-col-reverse lg:grid lg:grid-cols-[372px_1fr] lg:h-[calc(100vh-64px)] lg:overflow-hidden">
           {/* Left Editor Sidebar */}
           <div className="no-print lg:h-full lg:overflow-hidden">

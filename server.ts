@@ -447,6 +447,7 @@ async function startServer() {
     const stored = readStoredAdminAuth();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
+      available: true,
       configured: Boolean(envPasscode) || Boolean(stored),
       envLocked: Boolean(envPasscode),
     });

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Copy,
   ExternalLink,
   Inbox,
   KeyRound,
@@ -26,11 +28,14 @@ import {
   CAMPAIGN_MESSAGES_COLLECTION,
   CANDIDATE_ADMIN_EMAIL,
   claimServerAdminPasscode,
+  consumeGoogleRedirectOutcome,
   db,
   deleteCampaignMessage,
   deleteServerMessage,
   fetchServerAdminAuthStatus,
   fetchServerMessages,
+  FIREBASE_AUTH_SETTINGS_URL,
+  getCurrentHostname,
   getDirectMessagesTabUrl,
   handleFirestoreError,
   isCandidateAdmin,
@@ -91,12 +96,15 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
 
   const embedded = useMemo(() => isEmbeddedInIframe(), []);
   const directInboxUrl = useMemo(() => getDirectMessagesTabUrl(), []);
+  const currentHostname = useMemo(() => getCurrentHostname(), []);
 
   // Google Auth state
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
 
   // Server passcode auth state (token strictly kept in React memory, never localStorage)
   const [serverAuthStatus, setServerAuthStatus] = useState<ServerAuthStatus>({
@@ -126,14 +134,25 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
   const googleAdminSignedIn = isCandidateAdmin(currentUser);
   const hasAnyAdminAccess = googleAdminSignedIn || Boolean(serverToken);
 
-  // Track Firebase Auth session
+  // Track Firebase Auth session & surface any pending redirect outcome
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
       setAuthReady(true);
     });
+    void consumeGoogleRedirectOutcome().then((outcome) => {
+      if (!outcome) return;
+      if (outcome.status === 'signed_in') {
+        setAuthError(null);
+        setAuthErrorCode(null);
+        onNotify(outcome.message);
+      } else if (outcome.status === 'error' || outcome.status === 'cancelled') {
+        setAuthError(outcome.message);
+        setAuthErrorCode(outcome.code ?? null);
+      }
+    });
     return unsubscribe;
-  }, []);
+  }, [onNotify]);
 
   // Probe server passcode auth availability on mount
   useEffect(() => {
@@ -254,7 +273,10 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
   const handlePopupSignIn = async () => {
     setAuthBusy(true);
     setAuthError(null);
-    const outcome = await signInCandidateWithGoogle();
+    setAuthErrorCode(null);
+    const outcome = await signInCandidateWithGoogle({
+      hasServerPasscode: serverAuthStatus.available,
+    });
     setAuthBusy(false);
 
     if (outcome.status === 'signed_in') {
@@ -263,6 +285,7 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
       onNotify(outcome.message);
     } else {
       setAuthError(outcome.message);
+      setAuthErrorCode(outcome.code ?? null);
       onNotify(outcome.message);
     }
   };
@@ -270,11 +293,27 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
   const handleRedirectSignIn = async () => {
     setAuthBusy(true);
     setAuthError(null);
-    const outcome = await signInCandidateWithRedirect();
+    setAuthErrorCode(null);
+    const outcome = await signInCandidateWithRedirect({
+      hasServerPasscode: serverAuthStatus.available,
+    });
     if (outcome.status !== 'redirecting') {
       setAuthBusy(false);
       setAuthError(outcome.message);
+      setAuthErrorCode(outcome.code ?? null);
       onNotify(outcome.message);
+    }
+  };
+
+  const handleCopyHostname = async () => {
+    if (!currentHostname) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setCopiedHost(true);
+      onNotify(`Domaine copié : ${currentHostname}`);
+      window.setTimeout(() => setCopiedHost(false), 2500);
+    } catch {
+      onNotify(`Copiez ce domaine manuellement : ${currentHostname}`);
     }
   };
 
@@ -546,7 +585,7 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
                         value={passcodeInput}
                         onChange={(e) => setPasscodeInput(e.target.value)}
                         autoComplete="new-password"
-                        placeholder="Ex. : Prosmed106!"
+                        placeholder="Votre code secret personnel"
                         className="w-full px-3.5 py-2 text-sm rounded-md border border-black/15 bg-white focus:outline-none focus:border-[#112545]"
                         required
                       />
@@ -577,6 +616,27 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
                     </button>
                   </form>
                 )}
+              </div>
+            )}
+
+            {!serverAuthStatus.available && serverStatusLoaded && (
+              <div className="bg-white border border-[#E4D9C2] rounded-lg p-6 space-y-3">
+                <div className="flex items-start gap-3">
+                  <div
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
+                    style={{ backgroundColor: palette.primary }}
+                  >
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold" style={{ color: palette.primary }}>
+                      Activer la boîte serveur par code sur Vercel
+                    </h2>
+                    <p className="text-xs text-[#5C5850] leading-relaxed">
+                      Pour enregistrer les messages sur votre serveur Vercel et les déverrouiller uniquement avec votre code secret, connectez une base gratuite <strong>Upstash Redis</strong> dans <strong>Vercel → Storage</strong> et ajoutez la variable secrète <strong>CANDIDATE_ADMIN_PASSCODE</strong> dans <strong>Vercel → Settings → Environment Variables</strong>, puis redéployez.
+                    </p>
+                  </div>
+                </div>
               </div>
             )}
 
@@ -622,8 +682,51 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
               )}
 
               {authError && (
-                <div className="rounded-md bg-[#FDF6F6] border border-[#E5C6C6] px-3.5 py-2.5 text-xs text-[#7D2E2E] leading-relaxed">
-                  {authError}
+                <div className="rounded-md bg-[#FDF6F6] border border-[#E5C6C6] px-3.5 py-3 text-xs text-[#7D2E2E] leading-relaxed space-y-2.5">
+                  <p>{authError}</p>
+                  {authErrorCode === 'auth/unauthorized-domain' && currentHostname && (
+                    <div className="pt-2 border-t border-[#E5C6C6]/70 space-y-2 text-[#4A2525]">
+                      <div className="font-semibold">
+                        Débloquer ce site Vercel en 20 secondes :
+                      </div>
+                      <ol className="list-decimal pl-4 space-y-1">
+                        <li>
+                          Copiez votre domaine exact :{' '}
+                          <code className="px-1.5 py-0.5 rounded bg-white border border-[#E5C6C6] font-mono text-[11px] select-all">
+                            {currentHostname}
+                          </code>
+                        </li>
+                        <li>
+                          Ouvrez Firebase → <strong>Domaines autorisés</strong> →{' '}
+                          <strong>Ajouter un domaine</strong>, collez-le, puis réessayez.
+                        </li>
+                      </ol>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleCopyHostname}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-white border border-[#D8B4B4] font-semibold text-[#112545] hover:bg-[#FAF9F6] cursor-pointer"
+                        >
+                          {copiedHost ? (
+                            <Check className="w-3.5 h-3.5 text-[#1F5C42]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedHost ? 'Domaine copié' : 'Copier le domaine'}</span>
+                        </button>
+                        <a
+                          href={FIREBASE_AUTH_SETTINGS_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-white font-semibold hover:opacity-90"
+                          style={{ backgroundColor: palette.primary }}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Autoriser sur Firebase</span>
+                        </a>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
