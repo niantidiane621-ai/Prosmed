@@ -1943,8 +1943,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                   </span>
                 </div>
 
-                {/* Clickable gallery of the 7 opening 106 photos + live chanting video */}
-                <div className="grid grid-cols-4 gap-1.5">
+                {/* Clickable gallery of the 8 opening 106 photos + live chanting video */}
+                <div className="grid grid-cols-3 gap-1.5">
                   {OPENING_106_SLIDES.map((slide, idx) => {
                     const jumpNorm = openingScene
                       ? openingScene.start + idx * perPhotoSpan + perPhotoSpan * 0.45
@@ -2024,6 +2024,29 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                   </button>
                 </div>
 
+                {/* Subtle poetic caption for the active opening photo (defaults to Le cœur de la 106) */}
+                {(() => {
+                  const activeOpeningSlide =
+                    OPENING_106_SLIDES.find((_, idx) => {
+                      if (!openingScene) return false;
+                      return (
+                        progress >= openingScene.start + idx * perPhotoSpan &&
+                        progress < openingScene.start + (idx + 1) * perPhotoSpan
+                      );
+                    }) ?? OPENING_106_SLIDES[OPENING_106_SLIDES.length - 1];
+                  if (!activeOpeningSlide) return null;
+                  return (
+                    <div className="px-2.5 py-2 rounded-md bg-[#FAF7F0] border border-[#EAE2D0]">
+                      <div className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-[#8B6B28]">
+                        {activeOpeningSlide.badge}
+                      </div>
+                      <p className="text-[11px] italic font-serif leading-relaxed text-[#2C2924] mt-0.5">
+                        « {activeOpeningSlide.caption} »
+                      </p>
+                    </div>
+                  );
+                })()}
+
                 {/* Direct Discours d'ouverture voice recording box synced onto opening_106 */}
                 <div className="rounded-md border border-[#E5DEC9] bg-[#FAF8F2] p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -2040,8 +2063,8 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                       </div>
                       <div className="text-[10px] text-[#6B665D]">
                         {openingClip
-                          ? `Calé (${formatSeconds(openingClip.durationSec)}) · les 7 photos suivent votre voix avant la vidéo live « 106 ! »`
-                          : 'Votre voix accompagne les 7 photos 106, puis laisse vibrer la vidéo live « 106 ! »'}
+                          ? `Calé (${formatSeconds(openingClip.durationSec)}) · les ${OPENING_106_SLIDES.length} photos suivent votre voix avant la vidéo live « 106 ! »`
+                          : `Votre voix accompagne les ${OPENING_106_SLIDES.length} photos 106, puis laisse vibrer la vidéo live « 106 ! »`}
                       </div>
                     </button>
                   </div>
@@ -2374,7 +2397,21 @@ export const VideoStudioView: React.FC<VideoStudioViewProps> = ({
                     type="button"
                     disabled={isExporting}
                     title={`${slide.chapter} : ${slide.title}`}
-                    onClick={() => handleScrub(jumpNorm)}
+                    onClick={() => {
+                      if (segmentMode === 'opening') {
+                        stopPreviewPlayback();
+                        setSegmentMode('main');
+                        const mainJourney = timelines.main.scenes.find((sc) => sc.id === 'journey');
+                        if (mainJourney) {
+                          const span =
+                            (mainJourney.end - mainJourney.start) /
+                            Math.max(1, journeySlidesToUse.length);
+                          setProgress(mainJourney.start + idx * span + span * 0.45);
+                        }
+                      } else {
+                        handleScrub(jumpNorm);
+                      }
+                    }}
                     className={`relative aspect-[3/4] overflow-hidden rounded border transition-all cursor-pointer ${
                       isThisSlide
                         ? 'border-[#112545] ring-2 ring-[#B58B3E]'

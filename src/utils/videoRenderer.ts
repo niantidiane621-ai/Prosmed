@@ -892,7 +892,7 @@ export function renderCampaignFrame(
   };
 
   // =========================================================================
-  // SCENE 0 — SECTION D’OUVERTURE · PROMOTION 106 (7 photos animées + vidéo live)
+  // SCENE 0 — SECTION D’OUVERTURE · PROMOTION 106 (8 photos animées + vidéo live)
   // =========================================================================
   if (active.id === 'opening_106') {
     const openingItems = assets.openingItems ?? [];
@@ -1241,7 +1241,7 @@ export function renderCampaignFrame(
       const padX = 26;
       const padY = 18;
       ctx.font = `600 26px ${font.displayFamily}`;
-      const capLines = wrapLines(ctx, activeCaption, panelW - padX * 2, 2);
+      const capLines = wrapLines(ctx, activeCaption, panelW - padX * 2, 3);
       const panelH = padY * 2 + 26 + capLines.length * 34;
       const panelY = pipY - 22 - panelH + capLift;
 
@@ -1272,7 +1272,7 @@ export function renderCampaignFrame(
       const padY = isPortrait ? 22 : 12;
       const capSize = isPortrait ? 27 : 17.5;
       ctx.font = `600 ${capSize}px ${font.displayFamily}`;
-      const capLines = wrapLines(ctx, activeCaption, panelW - padX * 2, 2);
+      const capLines = wrapLines(ctx, activeCaption, panelW - padX * 2, 3);
       const kickerH = isPortrait ? 26 : 18;
       const panelH = padY * 2 + kickerH + capLines.length * (capSize * 1.3);
       const idealTop = stageY + stageH + (isPortrait ? 36 : 14);
@@ -1320,7 +1320,7 @@ export function renderCampaignFrame(
       ctx.restore();
     }
 
-    // Segmented horizontal opening progress bar (7 photos + LIVE video segment)
+    // Segmented horizontal opening progress bar (photos + LIVE video segment)
     if (totalSegments > 0) {
       const stripW = isLandscape ? width - margin * 2 - 60 : stageW;
       const stripX = isLandscape ? margin + 30 : stageX;

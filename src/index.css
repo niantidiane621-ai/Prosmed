@@ -76,13 +76,13 @@ body {
   }
 }
 
-/* Programme opening sequence: logo gradual grow -> LA 106 reveal -> site open */
+/* Programme opening sequence: calm gradual logo grow -> majestic LA 106 reveal -> site open */
 @keyframes prosmedLogoGrow {
   0% {
     opacity: 0;
-    transform: scale(0.36);
+    transform: scale(0.3);
   }
-  20% {
+  18% {
     opacity: 1;
   }
   100% {
@@ -94,24 +94,24 @@ body {
 @keyframes prosmedHaloPulse {
   0% {
     opacity: 0;
-    transform: scale(0.5);
+    transform: scale(0.42);
   }
-  45% {
+  40% {
     opacity: 0.55;
   }
   100% {
     opacity: 0;
-    transform: scale(1.75);
+    transform: scale(1.95);
   }
 }
 
 @keyframes prosmed106Reveal {
   0% {
     opacity: 0;
-    transform: scale(0.84) translateY(14px);
-    letter-spacing: 0.24em;
+    transform: scale(0.8) translateY(18px);
+    letter-spacing: 0.28em;
   }
-  55% {
+  45% {
     opacity: 1;
   }
   100% {
@@ -135,7 +135,7 @@ body {
 @keyframes prosmedTextRise {
   0% {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(14px);
   }
   100% {
     opacity: 1;
@@ -144,23 +144,31 @@ body {
 }
 
 .animate-prosmed-logo {
-  animation: prosmedLogoGrow 1.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: prosmedLogoGrow 3.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .animate-prosmed-halo {
-  animation: prosmedHaloPulse 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: prosmedHaloPulse 3.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-prosmed-halo-delayed {
+  animation: prosmedHaloPulse 3.3s cubic-bezier(0.22, 1, 0.36, 1) 0.75s both;
 }
 
 .animate-prosmed-106 {
-  animation: prosmed106Reveal 1.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: prosmed106Reveal 2.15s cubic-bezier(0.22, 1, 0.36, 1) 0.2s both;
 }
 
 .animate-prosmed-rule {
-  animation: prosmedRuleExpand 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.22s both;
+  animation: prosmedRuleExpand 1.3s cubic-bezier(0.22, 1, 0.36, 1) 0.85s both;
 }
 
 .animate-prosmed-rise {
-  animation: prosmedTextRise 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.32s both;
+  animation: prosmedTextRise 1.25s cubic-bezier(0.22, 1, 0.36, 1) 0.55s both;
+}
+
+.animate-prosmed-rise-slow {
+  animation: prosmedTextRise 1.3s cubic-bezier(0.22, 1, 0.36, 1) 1.2s both;
 }
 
 @media (prefers-reduced-motion: reduce) {

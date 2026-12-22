@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ExternalLink,
   Inbox,
+  KeyRound,
   Lock,
   LogOut,
   MailOpen,
+  RefreshCw,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -23,17 +25,26 @@ import {
   auth,
   CAMPAIGN_MESSAGES_COLLECTION,
   CANDIDATE_ADMIN_EMAIL,
+  claimServerAdminPasscode,
   db,
   deleteCampaignMessage,
+  deleteServerMessage,
+  fetchServerAdminAuthStatus,
+  fetchServerMessages,
+  getDirectMessagesTabUrl,
   handleFirestoreError,
   isCandidateAdmin,
+  isEmbeddedInIframe,
+  loginServerAdminPasscode,
   MESSAGE_THEMES,
   OperationType,
   signInCandidateWithGoogle,
   signInCandidateWithRedirect,
   updateCampaignMessageStatus,
+  updateServerMessageStatus,
   type CampaignMessageDoc,
   type MessageTheme,
+  type ServerAuthStatus,
 } from '../firebase';
 
 interface MessagesInboxViewProps {
@@ -41,10 +52,25 @@ interface MessagesInboxViewProps {
   onNotify: (msg: string) => void;
 }
 
-function formatMessageDate(ts: Timestamp | null): string {
-  if (!ts) return 'À l’instant';
+function getMessageTimestampMs(item: CampaignMessageDoc): number {
+  if (typeof item.createdAtMs === 'number' && item.createdAtMs > 0) {
+    return item.createdAtMs;
+  }
+  if (item.createdAt) {
+    try {
+      return item.createdAt.toMillis();
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+function formatMessageDate(item: CampaignMessageDoc): string {
+  const ms = getMessageTimestampMs(item);
+  if (!ms) return 'À l’instant';
   try {
-    return ts.toDate().toLocaleString('fr-FR', {
+    return new Date(ms).toLocaleString('fr-FR', {
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -63,21 +89,44 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
   const palette = resolveActivePalette(state);
   const font = resolveActiveFont(state);
 
+  const embedded = useMemo(() => isEmbeddedInIframe(), []);
+  const directInboxUrl = useMemo(() => getDirectMessagesTabUrl(), []);
+
+  // Google Auth state
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [messages, setMessages] = useState<CampaignMessageDoc[]>([]);
-  const [loading, setLoading] = useState(false);
+  // Server passcode auth state (token strictly kept in React memory, never localStorage)
+  const [serverAuthStatus, setServerAuthStatus] = useState<ServerAuthStatus>({
+    available: false,
+    configured: false,
+    envLocked: false,
+  });
+  const [serverStatusLoaded, setServerStatusLoaded] = useState(false);
+  const [serverToken, setServerToken] = useState<string | null>(null);
+  const [claimEmail, setClaimEmail] = useState(CANDIDATE_ADMIN_EMAIL);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeConfirm, setPasscodeConfirm] = useState('');
+  const [passcodeBusy, setPasscodeBusy] = useState(false);
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+
+  // Messages state (Firestore + server backup)
+  const [firestoreMessages, setFirestoreMessages] = useState<CampaignMessageDoc[]>([]);
+  const [serverMessages, setServerMessages] = useState<CampaignMessageDoc[]>([]);
+  const [loadingFs, setLoadingFs] = useState(false);
+  const [loadingSrv, setLoadingSrv] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'new'>('all');
   const [themeFilter, setThemeFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const adminSignedIn = isCandidateAdmin(currentUser);
+  const googleAdminSignedIn = isCandidateAdmin(currentUser);
+  const hasAnyAdminAccess = googleAdminSignedIn || Boolean(serverToken);
 
+  // Track Firebase Auth session
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
@@ -86,15 +135,28 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
     return unsubscribe;
   }, []);
 
+  // Probe server passcode auth availability on mount
   useEffect(() => {
-    if (!authReady || !adminSignedIn) {
-      setMessages([]);
-      setLoading(false);
-      setInboxError(null);
+    let active = true;
+    void fetchServerAdminAuthStatus().then((status) => {
+      if (!active) return;
+      setServerAuthStatus(status);
+      setServerStatusLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load Firestore messages live when verified Google admin is signed in
+  useEffect(() => {
+    if (!authReady || !googleAdminSignedIn) {
+      setFirestoreMessages([]);
+      setLoadingFs(false);
       return;
     }
 
-    setLoading(true);
+    setLoadingFs(true);
     setInboxError(null);
 
     const q = query(
@@ -108,21 +170,24 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
       (snapshot) => {
         const next: CampaignMessageDoc[] = snapshot.docs.map((docSnap) => {
           const data = docSnap.data();
+          const createdAt = (data.createdAt as Timestamp | null) ?? null;
           return {
             id: docSnap.id,
             theme: (data.theme as MessageTheme) || MESSAGE_THEMES[0],
             author: typeof data.author === 'string' ? data.author : '',
             message: typeof data.message === 'string' ? data.message : '',
             status: data.status === 'read' ? 'read' : 'new',
-            createdAt: (data.createdAt as Timestamp | null) ?? null,
+            createdAt,
+            createdAtMs: createdAt ? createdAt.toMillis() : undefined,
+            source: 'firestore',
           };
         });
-        setMessages(next);
-        setLoading(false);
+        setFirestoreMessages(next);
+        setLoadingFs(false);
       },
       (error) => {
-        setLoading(false);
-        setInboxError('Impossible de charger les messages. Vérifiez votre connexion.');
+        setLoadingFs(false);
+        setInboxError('Impossible de charger les messages cloud. Vérifiez votre connexion.');
         try {
           handleFirestoreError(error, OperationType.LIST, CAMPAIGN_MESSAGES_COLLECTION);
         } catch {
@@ -132,7 +197,59 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
     );
 
     return unsubscribe;
-  }, [authReady, adminSignedIn]);
+  }, [authReady, googleAdminSignedIn]);
+
+  // Load server-stored messages when unlocked with private code secret
+  const refreshServerMessages = useCallback(
+    async (token: string) => {
+      setLoadingSrv(true);
+      setInboxError(null);
+      try {
+        const list = await fetchServerMessages(token);
+        setServerMessages(list);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Chargement impossible.';
+        if (msg.includes('expirée')) {
+          setServerToken(null);
+          setServerMessages([]);
+          setPasscodeError('Votre session a expiré. Saisissez votre code secret pour continuer.');
+        } else {
+          setInboxError(msg);
+        }
+      } finally {
+        setLoadingSrv(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!serverToken) {
+      setServerMessages([]);
+      setLoadingSrv(false);
+      return;
+    }
+    void refreshServerMessages(serverToken);
+  }, [serverToken, refreshServerMessages]);
+
+  // Merge Firestore + Server messages cleanly without duplicates
+  const messages = useMemo(() => {
+    const combined: CampaignMessageDoc[] = [...firestoreMessages];
+    for (const srv of serverMessages) {
+      const srvMs = getMessageTimestampMs(srv);
+      const duplicateInFs = firestoreMessages.some((fs) => {
+        if (fs.message !== srv.message || fs.author !== srv.author || fs.theme !== srv.theme) {
+          return false;
+        }
+        const fsMs = getMessageTimestampMs(fs);
+        return fsMs === 0 || srvMs === 0 || Math.abs(fsMs - srvMs) < 120_000;
+      });
+      if (!duplicateInFs) {
+        combined.push(srv);
+      }
+    }
+    return combined.sort((a, b) => getMessageTimestampMs(b) - getMessageTimestampMs(a));
+  }, [firestoreMessages, serverMessages]);
 
   const handlePopupSignIn = async () => {
     setAuthBusy(true);
@@ -161,14 +278,68 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
     }
   };
 
-  const handleSignOut = async () => {
+  const handleClaimPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasscodeError(null);
+    const trimmed = passcodeInput.trim();
+    if (trimmed.length < 6) {
+      setPasscodeError('Choisissez un code secret d’au moins 6 caractères.');
+      return;
+    }
+    if (trimmed !== passcodeConfirm.trim()) {
+      setPasscodeError('Les deux saisies du code secret ne correspondent pas.');
+      return;
+    }
+
+    setPasscodeBusy(true);
+    const result = await claimServerAdminPasscode(claimEmail.trim(), trimmed);
+    setPasscodeBusy(false);
+
+    if (result.ok) {
+      setServerToken(result.token);
+      setServerAuthStatus((prev) => ({ ...prev, configured: true }));
+      setPasscodeInput('');
+      setPasscodeConfirm('');
+      onNotify('Code secret enregistré et boîte de réception déverrouillée.');
+    } else {
+      setPasscodeError(result.error);
+    }
+  };
+
+  const handleLoginPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasscodeError(null);
+    const trimmed = passcodeInput.trim();
+    if (!trimmed) {
+      setPasscodeError('Veuillez saisir votre code secret.');
+      return;
+    }
+
+    setPasscodeBusy(true);
+    const result = await loginServerAdminPasscode(trimmed);
+    setPasscodeBusy(false);
+
+    if (result.ok) {
+      setServerToken(result.token);
+      setPasscodeInput('');
+      onNotify('Accès déverrouillé.');
+    } else {
+      setPasscodeError(result.error);
+    }
+  };
+
+  const handleSignOutAll = async () => {
     setAuthBusy(true);
     setAuthError(null);
+    setServerToken(null);
+    setServerMessages([]);
     try {
-      await signOut(auth);
+      if (currentUser) {
+        await signOut(auth);
+      }
       onNotify('Déconnecté.');
     } catch {
-      onNotify('Impossible de fermer la session.');
+      onNotify('Session fermée.');
     } finally {
       setAuthBusy(false);
     }
@@ -177,15 +348,27 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
   const handleToggleRead = async (item: CampaignMessageDoc) => {
     const nextStatus = item.status === 'new' ? 'read' : 'new';
     try {
-      await updateCampaignMessageStatus(item.id, nextStatus);
+      if (item.source === 'server' && serverToken) {
+        await updateServerMessageStatus(serverToken, item.id, nextStatus);
+        setServerMessages((prev) =>
+          prev.map((m) => (m.id === item.id ? { ...m, status: nextStatus } : m))
+        );
+      } else {
+        await updateCampaignMessageStatus(item.id, nextStatus);
+      }
     } catch {
       onNotify('Impossible de mettre à jour le statut.');
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (item: CampaignMessageDoc) => {
     try {
-      await deleteCampaignMessage(id);
+      if (item.source === 'server' && serverToken) {
+        await deleteServerMessage(serverToken, item.id);
+        setServerMessages((prev) => prev.filter((m) => m.id !== item.id));
+      } else {
+        await deleteCampaignMessage(item.id);
+      }
       onNotify('Message supprimé.');
     } catch {
       onNotify('Impossible de supprimer ce message.');
@@ -214,6 +397,8 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
     });
   }, [messages, statusFilter, themeFilter, searchQuery]);
 
+  const loading = loadingFs || loadingSrv;
+
   return (
     <div
       className="min-h-[calc(100vh-65px)] py-10 px-6"
@@ -237,12 +422,28 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
             </p>
           </div>
 
-          {adminSignedIn && currentUser && (
-            <div className="flex items-center gap-3 text-xs">
-              <span className="text-[#5C5850]">{currentUser.email}</span>
+          {hasAnyAdminAccess && (
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="text-[#5C5850]">
+                {googleAdminSignedIn && currentUser?.email
+                  ? currentUser.email
+                  : `${CANDIDATE_ADMIN_EMAIL} (code privé)`}
+              </span>
+              {serverToken && (
+                <button
+                  type="button"
+                  onClick={() => void refreshServerMessages(serverToken)}
+                  disabled={loadingSrv}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-[#5C5850] hover:text-[#112545] rounded-md border border-black/15 bg-white cursor-pointer"
+                  title="Actualiser les messages"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingSrv ? 'animate-spin' : ''}`} />
+                  Actualiser
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={handleSignOutAll}
                 disabled={authBusy}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-[#5C5850] hover:text-[#112545] rounded-md border border-black/15 bg-white cursor-pointer"
               >
@@ -253,84 +454,248 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
           )}
         </header>
 
-        {/* Auth Gate when not signed in with Tidiane's verified email */}
-        {!authReady ? (
+        {/* Auth Gate when neither Google Admin nor Server Passcode is unlocked */}
+        {!authReady && !serverStatusLoaded ? (
           <div className="bg-white border border-black/10 rounded-lg p-8 text-sm text-[#6B665D]">
             Vérification de votre session…
           </div>
-        ) : !adminSignedIn ? (
-          <div className="bg-white border border-black/10 rounded-lg p-6 md:p-8 max-w-xl space-y-5">
-            <div className="flex items-start gap-3">
-              <div
-                className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
-                style={{ backgroundColor: palette.primary }}
-              >
-                <Lock className="w-4 h-4" />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-base font-semibold" style={{ color: palette.primary }}>
-                  Vérification de votre compte Google
-                </h2>
-                <p className="text-sm text-[#5C5850] leading-relaxed">
-                  Pour protéger la confidentialité des camarades, connectez-vous avec votre adresse{' '}
-                  <strong className="text-[#1C1A17]">{CANDIDATE_ADMIN_EMAIL}</strong> afin d’afficher tous les messages.
-                </p>
-              </div>
-            </div>
+        ) : !hasAnyAdminAccess ? (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+            {/* Option 1: Direct private passcode (100% iframe & mobile safe, zero Google popups!) */}
+            {serverAuthStatus.available && (
+              <div className="bg-white border border-black/10 rounded-lg p-6 space-y-5">
+                <div className="flex items-start gap-3">
+                  <div
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
+                    style={{ backgroundColor: palette.primary }}
+                  >
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-[0.12em]" style={{ color: palette.accent }}>
+                      Recommandé ici · Sans blocage
+                    </div>
+                    <h2 className="text-base font-semibold" style={{ color: palette.primary }}>
+                      {serverAuthStatus.configured
+                        ? 'Accès direct par code secret'
+                        : 'Créer votre code secret privé'}
+                    </h2>
+                    <p className="text-xs text-[#5C5850] leading-relaxed">
+                      {serverAuthStatus.configured
+                        ? 'Ouvrez vos messages instantanément ici, même lorsque votre navigateur bloque les fenêtres Google.'
+                        : 'Définissez une seule fois un code secret personnel pour consulter vos messages sans jamais être bloqué par les popups Google.'}
+                    </p>
+                  </div>
+                </div>
 
-            {currentUser && (
-              <div className="rounded-md bg-[#FAF8F2] border border-black/10 px-4 py-3 text-xs text-[#5C5850] flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  Actuellement connecté : <strong className="text-[#1C1A17]">{currentUser.email}</strong> (accès non autorisé).
-                </span>
+                {passcodeError && (
+                  <div className="rounded-md bg-[#FDF6F6] border border-[#E5C6C6] px-3.5 py-2.5 text-xs text-[#7D2E2E] leading-relaxed">
+                    {passcodeError}
+                  </div>
+                )}
+
+                {serverAuthStatus.configured ? (
+                  <form onSubmit={handleLoginPasscode} className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-passcode-login" className="block text-xs font-medium text-[#3D3A34]">
+                        Code secret candidat
+                      </label>
+                      <input
+                        id="admin-passcode-login"
+                        type="password"
+                        value={passcodeInput}
+                        onChange={(e) => setPasscodeInput(e.target.value)}
+                        autoComplete="current-password"
+                        placeholder="Saisissez votre code secret"
+                        className="w-full px-3.5 py-2.5 text-sm rounded-md border border-black/15 bg-white focus:outline-none focus:border-[#112545]"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={passcodeBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                      style={{ backgroundColor: palette.primary }}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>{passcodeBusy ? 'Vérification…' : 'Ouvrir mes messages'}</span>
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleClaimPasscode} className="space-y-3.5">
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-claim-email" className="block text-xs font-medium text-[#3D3A34]">
+                        Votre adresse e-mail candidat
+                      </label>
+                      <input
+                        id="admin-claim-email"
+                        type="email"
+                        value={claimEmail}
+                        onChange={(e) => setClaimEmail(e.target.value)}
+                        className="w-full px-3.5 py-2 text-sm rounded-md border border-black/15 bg-[#FAF9F6] focus:outline-none focus:border-[#112545]"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-claim-code" className="block text-xs font-medium text-[#3D3A34]">
+                        Choisir un code secret (6 caractères minimum)
+                      </label>
+                      <input
+                        id="admin-claim-code"
+                        type="password"
+                        value={passcodeInput}
+                        onChange={(e) => setPasscodeInput(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Ex. : Prosmed106!"
+                        className="w-full px-3.5 py-2 text-sm rounded-md border border-black/15 bg-white focus:outline-none focus:border-[#112545]"
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-claim-confirm" className="block text-xs font-medium text-[#3D3A34]">
+                        Confirmer le code secret
+                      </label>
+                      <input
+                        id="admin-claim-confirm"
+                        type="password"
+                        value={passcodeConfirm}
+                        onChange={(e) => setPasscodeConfirm(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder="Répétez votre code secret"
+                        className="w-full px-3.5 py-2 text-sm rounded-md border border-black/15 bg-white focus:outline-none focus:border-[#112545]"
+                        required
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={passcodeBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                      style={{ backgroundColor: palette.primary }}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{passcodeBusy ? 'Enregistrement…' : 'Enregistrer et voir mes messages'}</span>
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {/* Option 2: Google Sign-In (works smoothly in a standalone browser tab) */}
+            <div className="bg-white border border-black/10 rounded-lg p-6 space-y-5">
+              <div className="flex items-start gap-3">
+                <div
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0"
+                  style={{ backgroundColor: palette.accent }}
+                >
+                  <Inbox className="w-4 h-4" />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6B665D]">
+                    Compte Google · Synchronisation cloud
+                  </div>
+                  <h2 className="text-base font-semibold" style={{ color: palette.primary }}>
+                    Connexion avec {CANDIDATE_ADMIN_EMAIL}
+                  </h2>
+                  <p className="text-xs text-[#5C5850] leading-relaxed">
+                    {embedded
+                      ? 'Dans un aperçu intégré, Google bloque souvent les fenêtres de connexion. Ouvrez la page dans un nouvel onglet pour vous connecter sans erreur.'
+                      : 'Connectez-vous avec votre compte Google pour synchroniser tous vos messages enregistrés sur le cloud.'}
+                  </p>
+                </div>
+              </div>
+
+              {currentUser && (
+                <div className="rounded-md bg-[#FAF8F2] border border-black/10 px-4 py-3 text-xs text-[#5C5850] flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Connecté : <strong className="text-[#1C1A17]">{currentUser.email}</strong> (accès non autorisé).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSignOutAll}
+                    disabled={authBusy}
+                    className="font-semibold underline cursor-pointer"
+                    style={{ color: palette.primary }}
+                  >
+                    Déconnexion
+                  </button>
+                </div>
+              )}
+
+              {authError && (
+                <div className="rounded-md bg-[#FDF6F6] border border-[#E5C6C6] px-3.5 py-2.5 text-xs text-[#7D2E2E] leading-relaxed">
+                  {authError}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-2.5">
+                {embedded && (
+                  <a
+                    href={directInboxUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90"
+                    style={{ backgroundColor: palette.primary }}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Ouvrir dans un nouvel onglet (recommandé pour Google)</span>
+                  </a>
+                )}
+
                 <button
                   type="button"
-                  onClick={handleSignOut}
+                  onClick={handlePopupSignIn}
                   disabled={authBusy}
-                  className="font-semibold underline cursor-pointer"
-                  style={{ color: palette.primary }}
+                  className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-md transition-colors disabled:opacity-60 cursor-pointer ${
+                    embedded
+                      ? 'border border-black/15 bg-white hover:bg-[#FAF9F6]'
+                      : 'text-white hover:opacity-90'
+                  }`}
+                  style={
+                    embedded
+                      ? { color: palette.primary }
+                      : { backgroundColor: palette.primary }
+                  }
                 >
-                  Déconnexion
+                  <Inbox className="w-3.5 h-3.5" />
+                  <span>{authBusy ? 'Connexion…' : 'Se connecter avec Google'}</span>
                 </button>
+
+                {!embedded && (
+                  <button
+                    type="button"
+                    onClick={handleRedirectSignIn}
+                    disabled={authBusy}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md border border-black/15 bg-white hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 cursor-pointer"
+                    style={{ color: palette.primary }}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Connexion par redirection Google</span>
+                  </button>
+                )}
               </div>
-            )}
-
-            {authError && (
-              <div className="rounded-md bg-[#FDF6F6] border border-[#E5C6C6] px-4 py-3 text-xs text-[#7D2E2E] leading-relaxed">
-                {authError}
-              </div>
-            )}
-
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={handlePopupSignIn}
-                disabled={authBusy}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white rounded-md transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
-                style={{ backgroundColor: palette.primary }}
-              >
-                <Inbox className="w-4 h-4" />
-                <span>{authBusy ? 'Connexion…' : 'Se connecter avec Google'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRedirectSignIn}
-                disabled={authBusy}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold rounded-md border border-black/15 bg-white hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 cursor-pointer"
-                style={{ color: palette.primary }}
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Connexion par redirection</span>
-              </button>
             </div>
-
-            <p className="text-xs text-[#6B665D] leading-relaxed">
-              Astuce : si la fenêtre Google se ferme dans un aperçu intégré, ouvrez simplement l’application dans un nouvel onglet de votre navigateur pour vous connecter une seule fois.
-            </p>
           </div>
         ) : (
           <div className="space-y-5">
+            {/* Optional notice when unlocked only via server passcode */}
+            {!googleAdminSignedIn && (
+              <div className="rounded-lg border border-[#E4D9C2] bg-[#FCF9F1] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#5C5850]">
+                <span>
+                  Boîte de réception déverrouillée par code secret. Pour consulter également les anciens messages cloud Google, connectez-vous dans un nouvel onglet.
+                </span>
+                <a
+                  href={directInboxUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold underline shrink-0"
+                  style={{ color: palette.primary }}
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Synchroniser Google
+                </a>
+              </div>
+            )}
+
             {/* Toolbar: counts, filters, search */}
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -395,7 +760,7 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
                   </div>
                   <p className="text-xs text-[#6B665D]">
                     {messages.length === 0
-                      ? 'Dès qu’un camarade vous écrit depuis le programme, son message apparaîtra ici en temps réel.'
+                      ? 'Dès qu’un camarade vous écrit depuis le programme, son message apparaîtra ici en toute confidentialité.'
                       : 'Essayez de modifier vos filtres ou votre recherche.'}
                   </p>
                 </div>
@@ -405,7 +770,7 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
                     const isNew = item.status === 'new';
                     return (
                       <li
-                        key={item.id}
+                        key={`${item.source ?? 'fs'}-${item.id}`}
                         className={`px-5 py-5 md:px-6 space-y-2.5 ${
                           isNew ? 'bg-[#FAF8F2]' : 'bg-white'
                         }`}
@@ -429,11 +794,11 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
 
                           <div className="flex items-center gap-3 text-[#6B665D]">
                             <span className="tabular-nums">
-                              {formatMessageDate(item.createdAt)}
+                              {formatMessageDate(item)}
                             </span>
                             <button
                               type="button"
-                              onClick={() => handleToggleRead(item)}
+                              onClick={() => void handleToggleRead(item)}
                               className="inline-flex items-center gap-1 hover:text-[#112545] cursor-pointer"
                             >
                               <MailOpen className="w-3.5 h-3.5" />
@@ -441,7 +806,7 @@ export const MessagesInboxView: React.FC<MessagesInboxViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDelete(item.id)}
+                              onClick={() => void handleDelete(item)}
                               className="hover:text-[#7D2E2E] cursor-pointer"
                               aria-label="Supprimer ce message"
                               title="Supprimer"

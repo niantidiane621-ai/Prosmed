@@ -2,7 +2,9 @@ import type { CampaignState } from '../types/campaign';
 import {
   EXTERNAL_RELATIONS_VITRINE_QUOTE,
   GRATITUDE_LINES,
+  JOURNEY_SLIDES,
   OBJECTIVES_CLOSING_SLOGAN,
+  OPENING_106_SLIDES,
   PARTNERS_INTRO,
   POETIC_COUPLET_LINE_1,
   POETIC_COUPLET_LINE_2,
@@ -81,7 +83,7 @@ export function buildSceneScripts(state: CampaignState): SceneScriptItem[] {
     {
       id: 'opening_106',
       title: 'Section d’ouverture · Discours & La 106',
-      hint: 'Votre discours d’ouverture calé sur les 7 photos + vidéo live « 106 ! »',
+      hint: `Votre discours d’ouverture calé sur les ${OPENING_106_SLIDES.length} photos + vidéo live « 106 ! »`,
       voiceStyle:
         'Voix off chaleureuse, fière et fédératrice qui célèbre la promotion 106 sur les photos avant de laisser vibrer le chœur live « 106 ! ».',
       script:
@@ -106,7 +108,7 @@ export function buildSceneScripts(state: CampaignState): SceneScriptItem[] {
     {
       id: 'journey',
       title: 'Parcours & rencontres',
-      hint: 'Narration vivante au fil des 8 photos',
+      hint: `Narration vivante au fil des ${JOURNEY_SLIDES.length} photos`,
       voiceStyle:
         'Voix off professionnelle française vivante et rythmée : narration dynamique, fluide et enthousiaste qui accompagne un montage photo prestigieux avec de belles nuances d’intonation.',
       script:

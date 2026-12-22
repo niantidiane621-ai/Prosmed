@@ -1,10 +1,8 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  browserLocalPersistence,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
-  setPersistence,
   signInWithPopup,
   signInWithRedirect,
   type User,
@@ -42,19 +40,42 @@ export interface CampaignMessageDoc {
   message: string;
   status: 'new' | 'read';
   createdAt: Timestamp | null;
+  createdAtMs?: number;
+  source?: 'firestore' | 'server';
 }
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
-void setPersistence(auth, browserLocalPersistence).catch(() => {});
-// Resolve any pending Google redirect login seamlessly on load
+// Resolve any pending top-level Google redirect sign-in on load
 void getRedirectResult(auth).catch(() => {});
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+export function isEmbeddedInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function getDirectMessagesTabUrl(): string {
+  if (typeof window === 'undefined') return '/?view=messages';
+  try {
+    const url = new URL(window.location.href);
+    url.pathname = '/';
+    url.search = '?view=messages';
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return '/?view=messages';
+  }
+}
 
 export function isCandidateAdmin(user: User | null): boolean {
   if (!user || !user.email) return false;
@@ -69,10 +90,10 @@ export interface GoogleSignInOutcome {
 }
 
 /**
- * Signs in with Google using popup first, and automatically falls back to redirect
- * when popups are blocked or unsupported (mobile in-app browsers, strict iframes).
+ * Signs in with Google via popup (never forces an iframe-breaking redirect inside embedded previews).
  */
 export async function signInCandidateWithGoogle(): Promise<GoogleSignInOutcome> {
+  const embedded = isEmbeddedInIframe();
   try {
     const result = await signInWithPopup(auth, googleProvider);
     if (isCandidateAdmin(result.user)) {
@@ -93,34 +114,26 @@ export async function signInCandidateWithGoogle(): Promise<GoogleSignInOutcome> 
         ? String((err as { code?: unknown }).code ?? '')
         : '';
 
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return {
+        status: 'error',
+        code,
+        message: `Domaine non autorisé par Google (${host}). Utilisez votre code secret privé ci-dessous ou ajoutez ce domaine dans Firebase Auth.`,
+      };
+    }
+
     if (
       code === 'auth/popup-blocked' ||
       code === 'auth/operation-not-supported-in-this-environment' ||
       code === 'auth/web-storage-unsupported'
     ) {
-      try {
-        await signInWithRedirect(auth, googleProvider);
-        return {
-          status: 'redirecting',
-          code,
-          message: 'Redirection vers Google en cours…',
-        };
-      } catch {
-        return {
-          status: 'error',
-          code,
-          message:
-            'Fenêtre Google bloquée par le navigateur. Ouvrez le lien dans un nouvel onglet pour vous connecter.',
-        };
-      }
-    }
-
-    if (code === 'auth/unauthorized-domain') {
       return {
         status: 'error',
         code,
-        message:
-          'Ce domaine n’est pas encore autorisé pour la connexion Google. Ouvrez l’application depuis son lien officiel.',
+        message: embedded
+          ? 'La fenêtre Google est bloquée dans cet aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
+          : 'La fenêtre Google a été bloquée par votre navigateur. Autorisez les popups ou utilisez le code secret privé ci-dessous.',
       };
     }
 
@@ -128,21 +141,31 @@ export async function signInCandidateWithGoogle(): Promise<GoogleSignInOutcome> 
       return {
         status: 'cancelled',
         code,
-        message:
-          'Fenêtre de connexion fermée. Si elle se ferme toute seule, utilisez « Connexion par redirection ».',
+        message: embedded
+          ? 'La fenêtre Google s’est fermée dans l’aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
+          : 'Fenêtre de connexion Google fermée avant la fin. Réessayez ou utilisez le code secret privé ci-dessous.',
       };
     }
 
     return {
       status: 'error',
       code,
-      message:
-        'Impossible d’ouvrir la connexion Google ici. Essayez « Connexion par redirection » ou ouvrez dans un nouvel onglet.',
+      message: embedded
+        ? 'Connexion Google indisponible dans l’aperçu intégré. Utilisez le code secret privé ci-dessous ou ouvrez dans un nouvel onglet.'
+        : `Connexion Google interrompue${code ? ` (${code})` : ''}. Utilisez le code secret privé ci-dessous.`,
     };
   }
 }
 
 export async function signInCandidateWithRedirect(): Promise<GoogleSignInOutcome> {
+  if (isEmbeddedInIframe()) {
+    return {
+      status: 'error',
+      code: 'iframe-blocked',
+      message:
+        'Google bloque la redirection dans un aperçu intégré. Cliquez sur « Ouvrir dans un nouvel onglet » ou utilisez votre code secret privé.',
+    };
+  }
   try {
     await signInWithRedirect(auth, googleProvider);
     return {
@@ -158,7 +181,7 @@ export async function signInCandidateWithRedirect(): Promise<GoogleSignInOutcome
       status: 'error',
       code,
       message:
-        'La redirection Google a été bloquée dans cet aperçu. Ouvrez le site dans un nouvel onglet du navigateur.',
+        'Redirection Google impossible ici. Utilisez votre code secret privé ci-dessous.',
     };
   }
 }
@@ -227,6 +250,11 @@ async function testConnection() {
 
 void testConnection();
 
+function generateClientMessageId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `m_${Date.now().toString(36)}_${rand}`;
+}
+
 export async function submitCampaignMessage(input: {
   theme: MessageTheme;
   author: string;
@@ -234,16 +262,33 @@ export async function submitCampaignMessage(input: {
 }): Promise<void> {
   const cleanAuthor = input.author.trim().slice(0, 80);
   const cleanMessage = input.message.trim().slice(0, 1500);
-  try {
-    await addDoc(collection(db, CAMPAIGN_MESSAGES_COLLECTION), {
+  const clientId = generateClientMessageId();
+
+  const firestoreTask = addDoc(collection(db, CAMPAIGN_MESSAGES_COLLECTION), {
+    theme: input.theme,
+    author: cleanAuthor,
+    message: cleanMessage,
+    status: 'new',
+    createdAt: serverTimestamp(),
+  });
+
+  const serverTask = fetch('/api/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      clientId,
       theme: input.theme,
       author: cleanAuthor,
       message: cleanMessage,
-      status: 'new',
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, CAMPAIGN_MESSAGES_COLLECTION);
+    }),
+  }).then((resp) => {
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  });
+
+  const [fsResult, srvResult] = await Promise.allSettled([firestoreTask, serverTask]);
+
+  if (fsResult.status === 'rejected' && srvResult.status === 'rejected') {
+    handleFirestoreError(fsResult.reason, OperationType.CREATE, CAMPAIGN_MESSAGES_COLLECTION);
   }
 }
 
@@ -265,5 +310,129 @@ export async function deleteCampaignMessage(id: string): Promise<void> {
     await deleteDoc(doc(db, CAMPAIGN_MESSAGES_COLLECTION, id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ============================================================================
+// Server-side private passcode inbox client (strictly in-memory Bearer token)
+// ============================================================================
+
+export interface ServerAuthStatus {
+  available: boolean;
+  configured: boolean;
+  envLocked: boolean;
+}
+
+export async function fetchServerAdminAuthStatus(): Promise<ServerAuthStatus> {
+  try {
+    const resp = await fetch('/api/admin/auth/status', { cache: 'no-store' });
+    if (!resp.ok) return { available: false, configured: false, envLocked: false };
+    const data = (await resp.json()) as { configured?: boolean; envLocked?: boolean };
+    return {
+      available: true,
+      configured: Boolean(data.configured),
+      envLocked: Boolean(data.envLocked),
+    };
+  } catch {
+    return { available: false, configured: false, envLocked: false };
+  }
+}
+
+export async function claimServerAdminPasscode(
+  email: string,
+  passcode: string
+): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
+  try {
+    const resp = await fetch('/api/admin/auth/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, passcode }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { token?: string; error?: string };
+    if (!resp.ok || !data.token) {
+      return { ok: false, error: data.error || 'Impossible de définir le code secret.' };
+    }
+    return { ok: true, token: data.token };
+  } catch {
+    return { ok: false, error: 'Serveur indisponible pour le moment.' };
+  }
+}
+
+export async function loginServerAdminPasscode(
+  passcode: string
+): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
+  try {
+    const resp = await fetch('/api/admin/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { token?: string; error?: string };
+    if (!resp.ok || !data.token) {
+      return { ok: false, error: data.error || 'Code secret incorrect.' };
+    }
+    return { ok: true, token: data.token };
+  } catch {
+    return { ok: false, error: 'Serveur indisponible pour le moment.' };
+  }
+}
+
+export async function fetchServerMessages(token: string): Promise<CampaignMessageDoc[]> {
+  const resp = await fetch('/api/messages', {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  if (!resp.ok) {
+    throw new Error(resp.status === 401 ? 'Session expirée.' : 'Chargement impossible.');
+  }
+  const data = (await resp.json()) as {
+    messages?: {
+      id: string;
+      theme: string;
+      author: string;
+      message: string;
+      status: 'new' | 'read';
+      createdAtMs: number;
+    }[];
+  };
+  return (data.messages ?? []).map((m) => ({
+    id: m.id,
+    theme: (MESSAGE_THEMES.includes(m.theme as MessageTheme)
+      ? m.theme
+      : MESSAGE_THEMES[0]) as MessageTheme,
+    author: m.author,
+    message: m.message,
+    status: m.status === 'read' ? 'read' : 'new',
+    createdAt: null,
+    createdAtMs: m.createdAtMs,
+    source: 'server',
+  }));
+}
+
+export async function updateServerMessageStatus(
+  token: string,
+  id: string,
+  status: 'new' | 'read'
+): Promise<void> {
+  const resp = await fetch(`/api/messages/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ status }),
+  });
+  if (!resp.ok) {
+    throw new Error('Mise à jour impossible.');
+  }
+}
+
+export async function deleteServerMessage(token: string, id: string): Promise<void> {
+  const resp = await fetch(`/api/messages/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!resp.ok) {
+    throw new Error('Suppression impossible.');
   }
 }

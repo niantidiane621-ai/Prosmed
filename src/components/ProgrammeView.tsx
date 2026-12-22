@@ -43,8 +43,10 @@ import {
   CAMPAIGN_MESSAGES_COLLECTION,
   db,
   deleteCampaignMessage,
+  getDirectMessagesTabUrl,
   handleFirestoreError,
   isCandidateAdmin,
+  isEmbeddedInIframe,
   MESSAGE_THEMES,
   OperationType,
   signInCandidateWithGoogle,
@@ -1142,16 +1144,26 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                     >
                       {authBusy ? 'Connexion…' : 'Se connecter'}
                     </button>
-                    {showRedirectHint && (
-                      <button
-                        type="button"
-                        onClick={handleAdminRedirectSignIn}
-                        disabled={authBusy}
-                        className="underline text-[#6B665D] hover:text-[#112545] cursor-pointer"
-                      >
-                        Redirection Google
-                      </button>
-                    )}
+                    {showRedirectHint &&
+                      (isEmbeddedInIframe() ? (
+                        <a
+                          href={getDirectMessagesTabUrl()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline text-[#6B665D] hover:text-[#112545]"
+                        >
+                          Ouvrir mes messages
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleAdminRedirectSignIn}
+                          disabled={authBusy}
+                          className="underline text-[#6B665D] hover:text-[#112545] cursor-pointer"
+                        >
+                          Redirection Google
+                        </button>
+                      ))}
                   </>
                 )}
               </span>

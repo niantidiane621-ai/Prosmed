@@ -372,10 +372,19 @@ export const OPENING_106_SLIDES: OpeningSlide[] = [
     id: 'o-106-steps-2',
     src: '/assets/aistudio/IMG_9604_d84a9d5d.jpeg',
     badge: 'ENSEMBLE',
-    caption: 'Un seul cœur qui bat pour la 106.',
+    caption: 'Une fraternité qui éclaire chacun de nos pas.',
     offsetX: 50,
     offsetY: 44,
     zoom: 1.06,
+  },
+  {
+    id: 'o-106-heart',
+    src: '/assets/aistudio/afd97e24-56ec-456b-9a73-c52d5dd0b094_3d994044.jpeg',
+    badge: 'LE CŒUR DE LA 106',
+    caption: 'Dans cette photo bat tout le cœur de la 106 — une joie sincère, une flamme qui nous unit.',
+    offsetX: 50,
+    offsetY: 56,
+    zoom: 1.04,
   },
 ];
 
@@ -468,6 +477,17 @@ export const JOURNEY_SLIDES: JourneySlide[] = [
     offsetX: 54,
     offsetY: 28,
     zoom: 1.06,
+  },
+  {
+    id: 'j-heart-106',
+    src: '/assets/aistudio/afd97e24-56ec-456b-9a73-c52d5dd0b094_3d994044.jpeg',
+    chapter: 'Le cœur de la 106',
+    title: 'Dans cette photo, le cœur de la 106',
+    story: 'Dans cette photo bat tout le cœur de la 106 — une joie lumineuse, fraternelle et sincère.',
+    lesson: 'C’est cette flamme collective qui nous porte et fait rayonner notre promotion.',
+    offsetX: 50,
+    offsetY: 56,
+    zoom: 1.04,
   },
 ];
 

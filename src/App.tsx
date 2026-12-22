@@ -145,10 +145,23 @@ function isProgrammeLocation(): boolean {
   );
 }
 
+function isMessagesLocation(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hash = window.location.hash.toLowerCase();
+  const pathname = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    hash === '#messages' ||
+    pathname === '/messages' ||
+    pathname.endsWith('/messages') ||
+    params.get('view') === 'messages'
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<CampaignState>(loadInitialState);
   const [view, setView] = useState<StudioView>(() =>
-    isProgrammeLocation() ? 'programme' : 'editor'
+    isProgrammeLocation() ? 'programme' : isMessagesLocation() ? 'messages' : 'editor'
   );
   const [zoomOffset, setZoomOffset] = useState<number>(0);
   const [autoScale, setAutoScale] = useState<number>(0.78);
