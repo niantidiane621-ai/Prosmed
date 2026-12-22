@@ -47,10 +47,16 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
   onComplete,
 }) => {
   const [phase, setPhase] = useState<SplashPhase>('heartbeat');
-  const [beatState, setBeatState] = useState<{ bump: number; glow: number; beatCount: number }>({
+  const [beatState, setBeatState] = useState<{
+    bump: number;
+    glow: number;
+    beatCount: number;
+    cycles: number;
+  }>({
     bump: 0,
     glow: 0,
     beatCount: 0,
+    cycles: 0,
   });
   const [shockwaveKey, setShockwaveKey] = useState(0);
 
@@ -68,8 +74,8 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
   onSymphonyRef.current = onStartSymphony;
   onCompleteRef.current = onComplete;
 
-  // Single unified 60fps master clock: synchronizes logo heart beat, shockwaves, canvas ECG trace,
-  // physiological LUB-DUB audio pulses, and the seamless Symphonie 106 entrance.
+  // Single unified 60fps master clock: synchronizes logo heart beat, inner-heart monitor,
+  // shockwaves, full-width cardiac monitor ECG, physiological LUB-DUB audio, and Symphonie 106 swell.
   useEffect(() => {
     if (
       typeof window !== 'undefined' &&
@@ -107,7 +113,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         setPhase(nextPhase);
       }
 
-      // Trigger Symphonie 106 right as "Un cœur bat pour la 106" blooms out of the final beat
+      // Swell Symphonie 106 right as "Un cœur bat pour la 106" blooms out of the final beat
       if (!symphonyStartedRef.current && elapsed >= HEARTBEAT_PHASE_END_MS - 120) {
         symphonyStartedRef.current = true;
         onSymphonyRef.current();
@@ -129,8 +135,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         // Fire audio LUB-DUB & outward halo shockwave at the exact QRS R-peak (cyclePhase >= 0.22)
         if (cyclePhase >= 0.22 && beatIndex > lastFiredBeatRef.current) {
           lastFiredBeatRef.current = beatIndex;
-          // Gentle emotional crescendo from beat 1 -> beat 4
-          const beatIntensity = 0.84 + beatIndex * 0.11;
+          const beatIntensity = 0.88 + beatIndex * 0.1;
           onHeartbeatRef.current(beatIntensity);
           setShockwaveKey((k) => k + 1);
         }
@@ -140,12 +145,18 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           bump: scaleBump,
           glow: glowIntensity,
           beatCount: Math.min(TOTAL_HEARTBEATS, lastFiredBeatRef.current + 1),
+          cycles: rawCycle,
         });
-      } else if (elapsed >= HEARTBEAT_PHASE_END_MS) {
-        setBeatState((prev) => (prev.bump > 0 ? { ...prev, bump: 0, glow: 0 } : prev));
+      } else {
+        setBeatState((prev) => ({
+          bump: 0,
+          glow: 0,
+          beatCount: prev.beatCount,
+          cycles: rawCycle,
+        }));
       }
 
-      // Draw 60fps glowing physiological ECG oscilloscope synchronized with the heartbeats
+      // Draw 60fps real cardiac-monitor ECG oscilloscope synchronized with the heartbeats
       const canvas = canvasRef.current;
       if (canvas) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -164,13 +175,12 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           ctx.scale(dpr, dpr);
           ctx.clearRect(0, 0, cssW, cssH);
 
-          // Fade out ECG gracefully after the verse settles into monumental 106
           const ecgOpacity =
             elapsed < HEARTBEAT_PHASE_END_MS
-              ? Math.min(1, elapsed / 420)
+              ? Math.min(1, elapsed / 320)
               : elapsed < VERSE_TO_106_MS
-                ? Math.max(0.28, 1 - (elapsed - HEARTBEAT_PHASE_END_MS) / 1400)
-                : Math.max(0, 0.28 * (1 - (elapsed - VERSE_TO_106_MS) / 900));
+                ? Math.max(0.32, 1 - (elapsed - HEARTBEAT_PHASE_END_MS) / 1400)
+                : Math.max(0, 0.32 * (1 - (elapsed - VERSE_TO_106_MS) / 900));
 
           if (ecgOpacity > 0.005) {
             ctx.globalAlpha = ecgOpacity;
@@ -180,9 +190,9 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
             // Delicate faded golden medical ECG millimeter grid
             const gridGrad = ctx.createLinearGradient(0, 0, cssW, 0);
             gridGrad.addColorStop(0, 'rgba(212, 175, 95, 0)');
-            gridGrad.addColorStop(0.14, 'rgba(212, 175, 95, 0.09)');
-            gridGrad.addColorStop(0.5, 'rgba(212, 175, 95, 0.14)');
-            gridGrad.addColorStop(0.86, 'rgba(212, 175, 95, 0.09)');
+            gridGrad.addColorStop(0.12, 'rgba(212, 175, 95, 0.1)');
+            gridGrad.addColorStop(0.5, 'rgba(212, 175, 95, 0.16)');
+            gridGrad.addColorStop(0.88, 'rgba(212, 175, 95, 0.1)');
             gridGrad.addColorStop(1, 'rgba(212, 175, 95, 0)');
 
             ctx.strokeStyle = gridGrad;
@@ -200,99 +210,87 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
             ctx.stroke();
 
             // Subtle baseline horizon
-            ctx.strokeStyle = 'rgba(230, 196, 114, 0.22)';
+            ctx.strokeStyle = 'rgba(230, 196, 114, 0.24)';
             ctx.lineWidth = 1;
             ctx.beginPath();
             ctx.moveTo(0, baselineY);
             ctx.lineTo(cssW, baselineY);
             ctx.stroke();
 
-            // Sweep beam across full width over the 4 cardiac beats (one beat = 1/4 width)
-            const totalSweepMs = HEARTBEAT_PHASE_END_MS;
-            const headFraction = Math.min(1, elapsed / totalSweepMs);
-            const headX = headFraction * cssW;
-            const samples = Math.max(220, Math.floor(headX * 1.4));
+            // Authentic cardiac monitor phosphor-sweep across 4 cycles per full width
+            const cyclesPerScreen = TOTAL_HEARTBEATS;
+            const headFraction = rawCycle < cyclesPerScreen ? rawCycle / cyclesPerScreen : (rawCycle % cyclesPerScreen) / cyclesPerScreen;
+            const hasWrapped = rawCycle >= cyclesPerScreen;
+            const eraseGap = 0.075;
+            const segments = Math.max(240, Math.floor(cssW * 0.85));
 
-            // Flatten wave softly after beat 4 into a luminous calm horizon
             const flattenMix =
               elapsed > HEARTBEAT_PHASE_END_MS
-                ? Math.min(1, (elapsed - HEARTBEAT_PHASE_END_MS) / 900)
+                ? Math.min(1, (elapsed - HEARTBEAT_PHASE_END_MS) / 1100)
                 : 0;
 
-            const buildWavePath = () => {
+            for (let i = 0; i < segments; i++) {
+              const n0 = i / segments;
+              const n1 = (i + 1) / segments;
+              if (!hasWrapped && n0 > headFraction) break;
+
+              const distBehind = (headFraction - n0 + 1) % 1;
+              if (hasWrapped && distBehind > 1 - eraseGap) continue;
+
+              const persistence = hasWrapped
+                ? Math.pow(1 - distBehind / (1 - eraseGap), 1.35)
+                : Math.max(0.24, Math.pow(1 - Math.min(1, distBehind), 1.15));
+
+              const c0 = n0 * cyclesPerScreen;
+              const c1 = n1 * cyclesPerScreen;
+              const v0 = evaluateEcgWaveform(c0) * (1 - flattenMix * 0.72);
+              const v1 = evaluateEcgWaveform(c1) * (1 - flattenMix * 0.72);
+              const x0 = n0 * cssW;
+              const x1 = n1 * cssW;
+              const y0 = baselineY - v0 * amplitude;
+              const y1 = baselineY - v1 * amplitude;
+
+              // Outer ruby-gold phosphor glow on R-peaks & bright tail
+              ctx.strokeStyle = `rgba(235, 112, 128, ${(persistence * 0.42).toFixed(3)})`;
+              ctx.lineWidth = 6.5;
+              ctx.lineCap = 'round';
               ctx.beginPath();
-              for (let i = 0; i <= samples; i++) {
-                const x = (i / Math.max(1, samples)) * headX;
-                const timeAtX = (x / cssW) * totalSweepMs;
-                const cIdx = Math.floor(timeAtX / BEAT_PERIOD_MS);
-                const cPhase = (timeAtX / BEAT_PERIOD_MS) - cIdx;
-                const rawV = cIdx < TOTAL_HEARTBEATS ? evaluateEcgWaveform(cPhase) : 0;
-                const v = rawV * (1 - flattenMix * 0.72);
-                const y = baselineY - v * amplitude;
-                if (i === 0) ctx.moveTo(x, y);
-                else ctx.lineTo(x, y);
-              }
-            };
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.stroke();
 
-            // Layer 1: Wide crimson-gold emotional phosphor bloom
-            const bloomGrad = ctx.createLinearGradient(0, 0, Math.max(40, headX), 0);
-            bloomGrad.addColorStop(0, 'rgba(212, 175, 95, 0.06)');
-            bloomGrad.addColorStop(0.55, 'rgba(226, 98, 116, 0.45)');
-            bloomGrad.addColorStop(1, 'rgba(255, 224, 148, 0.92)');
-
-            ctx.save();
-            buildWavePath();
-            ctx.strokeStyle = bloomGrad;
-            ctx.lineWidth = 7.5;
-            ctx.lineJoin = 'round';
-            ctx.lineCap = 'round';
-            ctx.shadowColor = 'rgba(235, 96, 116, 0.72)';
-            ctx.shadowBlur = 18;
-            ctx.stroke();
-            ctx.restore();
-
-            // Layer 2: Crisp champagne-gold glowing ECG trace
-            const coreGrad = ctx.createLinearGradient(0, 0, Math.max(40, headX), 0);
-            coreGrad.addColorStop(0, 'rgba(230, 196, 114, 0.22)');
-            coreGrad.addColorStop(0.45, 'rgba(240, 208, 132, 0.88)');
-            coreGrad.addColorStop(1, '#FFF9E8');
-
-            ctx.save();
-            buildWavePath();
-            ctx.strokeStyle = coreGrad;
-            ctx.lineWidth = 2.35;
-            ctx.lineJoin = 'round';
-            ctx.lineCap = 'round';
-            ctx.shadowColor = '#FFE4A3';
-            ctx.shadowBlur = 10;
-            ctx.stroke();
-            ctx.restore();
-
-            // Layer 3: Luminous live electron beam tip at the exact current ECG voltage
-            if (headFraction < 0.995) {
-              const tipCycle = Math.floor(elapsed / BEAT_PERIOD_MS);
-              const tipPhase = elapsed / BEAT_PERIOD_MS - tipCycle;
-              const tipV = tipCycle < TOTAL_HEARTBEATS ? evaluateEcgWaveform(tipPhase) : 0;
-              const tipY = baselineY - tipV * amplitude;
-              const peakBoost = Math.max(0, tipV);
-
-              const haloR = 14 + peakBoost * 18;
-              const tipHalo = ctx.createRadialGradient(headX, tipY, 0, headX, tipY, haloR);
-              tipHalo.addColorStop(0, 'rgba(255, 252, 238, 0.98)');
-              tipHalo.addColorStop(0.32, 'rgba(242, 200, 114, 0.75)');
-              tipHalo.addColorStop(0.68, 'rgba(228, 84, 106, 0.28)');
-              tipHalo.addColorStop(1, 'rgba(212, 175, 95, 0)');
-
-              ctx.fillStyle = tipHalo;
+              // Crisp bright golden-ivory monitor trace
+              ctx.strokeStyle = `rgba(255, 240, 196, ${(0.22 + persistence * 0.78).toFixed(3)})`;
+              ctx.lineWidth = 2.3;
+              ctx.lineCap = 'round';
               ctx.beginPath();
-              ctx.arc(headX, tipY, haloR, 0, Math.PI * 2);
-              ctx.fill();
-
-              ctx.fillStyle = '#FFFFFF';
-              ctx.beginPath();
-              ctx.arc(headX, tipY, 3.2 + peakBoost * 1.6, 0, Math.PI * 2);
-              ctx.fill();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.stroke();
             }
+
+            // Luminous moving monitor scan beam tip
+            const headX = headFraction * cssW;
+            const tipV = evaluateEcgWaveform(headFraction * cyclesPerScreen) * (1 - flattenMix * 0.72);
+            const tipY = baselineY - tipV * amplitude;
+            const peakBoost = Math.max(0, tipV);
+
+            const haloR = 14 + peakBoost * 20;
+            const tipHalo = ctx.createRadialGradient(headX, tipY, 0, headX, tipY, haloR);
+            tipHalo.addColorStop(0, 'rgba(255, 253, 242, 0.98)');
+            tipHalo.addColorStop(0.32, 'rgba(244, 206, 122, 0.8)');
+            tipHalo.addColorStop(0.68, 'rgba(230, 86, 108, 0.3)');
+            tipHalo.addColorStop(1, 'rgba(212, 175, 95, 0)');
+
+            ctx.fillStyle = tipHalo;
+            ctx.beginPath();
+            ctx.arc(headX, tipY, haloR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(headX, tipY, 3.2 + peakBoost * 1.6, 0, Math.PI * 2);
+            ctx.fill();
           }
 
           ctx.restore();
@@ -348,7 +346,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
       }`}
       style={{ backgroundColor: darkCanvas }}
     >
-      {/* Architectural FMPOS UCAD facade watermark breathing softly in midnight blue */}
+      {/* Architectural FMPOS UCAD facade clearly visible as a prestige vitrine backdrop */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 overflow-hidden"
@@ -356,12 +354,12 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         <img
           src={FACULTY_COURTYARD_URL}
           alt=""
-          className="w-full h-full object-cover object-[36%_42%] opacity-[0.13] grayscale-[30%] scale-[1.04]"
+          className="w-full h-full object-cover object-[34%_42%] opacity-[0.28] scale-[1.03]"
         />
         <div
           className="absolute inset-0"
           style={{
-            background: `radial-gradient(ellipse at 50% 44%, ${primaryColor}88 0%, ${darkCanvas}E6 56%, ${darkCanvas} 94%)`,
+            background: `radial-gradient(ellipse at 50% 44%, ${primaryColor}70 0%, ${darkCanvas}D4 58%, ${darkCanvas}F2 95%)`,
           }}
         />
       </div>
@@ -371,7 +369,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 transition-opacity duration-150"
         style={{
-          background: `radial-gradient(circle at 50% 42%, rgba(226, 88, 108, ${(0.08 + beatState.glow * 0.24).toFixed(3)}) 0%, ${accentColor}22 30%, transparent 66%)`,
+          background: `radial-gradient(circle at 50% 42%, rgba(226, 88, 108, ${(0.08 + beatState.glow * 0.26).toFixed(3)}) 0%, ${accentColor}22 30%, transparent 66%)`,
         }}
       />
 
@@ -383,7 +381,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           onToggleSound();
         }}
         aria-label={soundEnabled ? 'Couper le son' : 'Activer le son'}
-        className="absolute top-5 left-5 sm:top-6 sm:left-6 z-20 inline-flex items-center gap-1.5 text-xs font-medium text-white/80 hover:text-white transition-colors px-3 py-1.5 rounded-md border border-white/15 bg-white/5 backdrop-blur-sm cursor-pointer"
+        className="absolute top-5 left-5 sm:top-6 sm:left-6 z-20 inline-flex items-center gap-1.5 text-xs font-medium text-white/85 hover:text-white transition-colors px-3 py-1.5 rounded-md border border-white/20 bg-[#0A1A36]/55 backdrop-blur-sm cursor-pointer"
       >
         {soundEnabled ? (
           <>
@@ -405,14 +403,14 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           e.stopPropagation();
           handleSkip();
         }}
-        className="absolute top-5 right-5 sm:top-6 sm:right-6 z-20 text-xs font-medium text-white/65 hover:text-white transition-colors px-3 py-1.5 rounded-md cursor-pointer"
+        className="absolute top-5 right-5 sm:top-6 sm:right-6 z-20 text-xs font-medium text-white/70 hover:text-white transition-colors px-3 py-1.5 rounded-md cursor-pointer"
       >
         Passer
       </button>
 
       {/* Central Theatrical Stage */}
       <div className="relative z-10 w-full max-w-3xl flex flex-col items-center justify-center text-center">
-        {/* Stage 1 & 2 Emblem: Beating crimson heart core + radiating R-peak shockwave rings */}
+        {/* Stage 1 & 2 Emblem: Beating crimson heart core + live inner-heart ECG monitor + shockwave rings */}
         <div
           className={`relative flex flex-col items-center transition-all duration-1000 ease-out ${
             phase === 'heartbeat'
@@ -423,7 +421,6 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
           }`}
         >
           <div className="relative flex items-center justify-center">
-            {/* Radiating acoustic shockwave triggered on every exact R-peak */}
             {shockwaveKey > 0 && phase === 'heartbeat' && (
               <>
                 <span
@@ -441,7 +438,6 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
               </>
             )}
 
-            {/* Outer delicate rotating compass aura */}
             <div
               aria-hidden="true"
               className="pointer-events-none absolute w-44 h-44 sm:w-52 sm:h-52 rounded-full border border-dashed opacity-25"
@@ -453,14 +449,15 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
                 logoUrl={logoUrl}
                 primaryColor={primaryColor}
                 accentColor={accentColor}
-                size={152}
+                size={156}
                 inverted
                 heartbeatBump={phase === 'heartbeat' ? beatState.bump : 0}
+                ecgClockCycles={beatState.cycles}
               />
             </div>
           </div>
 
-          <div className="mt-5 text-[11px] sm:text-xs font-semibold tracking-[0.32em] uppercase text-white/75">
+          <div className="mt-5 text-[11px] sm:text-xs font-semibold tracking-[0.32em] uppercase text-white/80">
             {associationName} · FMPOS UCAD
           </div>
         </div>

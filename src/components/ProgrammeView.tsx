@@ -229,19 +229,39 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
       if (!siteGainRef.current) {
         const gainNode = ctx.createGain();
-        gainNode.gain.value = showIntroRef.current ? 1.0 : 0.46;
+        // Alive from the very first moment: soft musical bed under the heartbeats,
+        // swelling to 1.0 on "Un cœur bat pour la 106" and settling to 0.48 for reading.
+        gainNode.gain.value = showIntroRef.current
+          ? symphonyCuedRef.current
+            ? 1.0
+            : 0.24
+          : 0.48;
         gainNode.connect(ctx.destination);
         siteGainRef.current = gainNode;
       }
       if (!heartbeatGainRef.current) {
         const hbGain = ctx.createGain();
-        hbGain.gain.value = 0.95;
+        hbGain.gain.value = 1.0;
         hbGain.connect(ctx.destination);
         heartbeatGainRef.current = hbGain;
       }
 
       unlockedAtRef.current = Date.now();
       setNeedsAudioGesture(false);
+
+      // Start the animated Symphonie 106 bed immediately upon opening so audio is alive from second 0
+      if (!musicActiveRef.current && siteGainRef.current) {
+        musicActiveRef.current = true;
+        stopSiteMusicRef.current = startBackgroundMusic({
+          ctx,
+          destination: siteGainRef.current,
+          trackId: 'signature',
+          durationSec: 1800,
+          volumePercent: 64,
+          duckForVoice: false,
+        });
+      }
+
       return ctx;
     } catch {
       if (!unmountedRef.current) {
@@ -253,24 +273,22 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
   const startSymphonyScore = useCallback(async () => {
     symphonyCuedRef.current = true;
-    if (unmountedRef.current || !soundEnabledRef.current || musicActiveRef.current) return;
+    if (unmountedRef.current || !soundEnabledRef.current) return;
     const ctx = await ensureAudioContextRunning();
-    if (!ctx || !siteGainRef.current || unmountedRef.current || !soundEnabledRef.current || musicActiveRef.current) {
+    if (!ctx || !siteGainRef.current || unmountedRef.current || !soundEnabledRef.current) {
       return;
     }
-    siteGainRef.current.gain.setValueAtTime(
-      showIntroRef.current ? 1.0 : 0.46,
-      ctx.currentTime
-    );
-    musicActiveRef.current = true;
-    stopSiteMusicRef.current = startBackgroundMusic({
-      ctx,
-      destination: siteGainRef.current,
-      trackId: 'signature',
-      durationSec: 1800,
-      volumePercent: 62,
-      duckForVoice: false,
-    });
+    try {
+      const now = ctx.currentTime;
+      siteGainRef.current.gain.cancelScheduledValues(now);
+      siteGainRef.current.gain.setValueAtTime(Math.max(0.01, siteGainRef.current.gain.value), now);
+      siteGainRef.current.gain.linearRampToValueAtTime(
+        showIntroRef.current ? 1.0 : 0.48,
+        now + 1.15
+      );
+    } catch {
+      // ignore gain automation errors
+    }
   }, [ensureAudioContextRunning]);
 
   const handleHeartbeatPulse = useCallback((intensity: number) => {
@@ -278,13 +296,13 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     const ctx = siteAudioCtxRef.current;
     const hbGain = heartbeatGainRef.current;
     if (!ctx || !hbGain || ctx.state !== 'running') return;
-    triggerHeartbeatSound(ctx, hbGain, { intensity, withChime: true });
+    triggerHeartbeatSound(ctx, hbGain, { intensity });
   }, []);
 
   const handleUnlockAudio = useCallback(async (): Promise<boolean> => {
     const ctx = await ensureAudioContextRunning();
     if (!ctx) return false;
-    if (symphonyCuedRef.current && !musicActiveRef.current) {
+    if (symphonyCuedRef.current) {
       void startSymphonyScore();
     }
     return true;
@@ -314,6 +332,11 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     soundEnabledRef.current = true;
     setSoundEnabled(true);
     showIntroRef.current = true;
+    if (siteAudioCtxRef.current && siteGainRef.current && siteAudioCtxRef.current.state === 'running') {
+      const now = siteAudioCtxRef.current.currentTime;
+      siteGainRef.current.gain.cancelScheduledValues(now);
+      siteGainRef.current.gain.setValueAtTime(0.24, now);
+    }
     setShowIntroSplash(true);
     setIntroReplayKey((k) => k + 1);
     void ensureAudioContextRunning();
@@ -669,46 +692,49 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         />
       </div>
 
-      {/* Institutional Masthead with Architectural FMPOS UCAD Facade Watermark */}
-      <header className="relative overflow-hidden border-b border-black/10 bg-[#FAF8F3]">
-        {/* Architectural FMPOS facade in refined editorial filigrane */}
+      {/* Architectural FMPOS UCAD Vitrine Masthead */}
+      <header
+        className="relative overflow-hidden border-b border-black/15"
+        style={{ backgroundColor: palette.darkCanvas }}
+      >
+        {/* Full-color sunlit FMPOS UCAD architectural facade displayed cleanly like a prestige vitrine */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
           <img
             src={FACULTY_COURTYARD_URL}
-            alt=""
+            alt="Façade de la Faculté de Médecine, de Pharmacie et d’Odontologie · UCAD Dakar"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover object-[28%_42%] opacity-[0.24] grayscale-[32%] contrast-[1.06]"
+            className="w-full h-full object-cover object-[24%_44%] opacity-100 scale-[1.01]"
           />
+          {/* Measured left-weighted navy scrim: crystal-clear FMPOS vitrine on the right & high WCAG AAA text contrast on the left */}
           <div
             className="absolute inset-0"
             style={{
               background:
-                'linear-gradient(100deg, rgba(250,248,243,0.95) 0%, rgba(250,248,243,0.84) 48%, rgba(250,248,243,0.62) 100%)',
+                'linear-gradient(100deg, rgba(10, 24, 50, 0.86) 0%, rgba(10, 24, 50, 0.64) 46%, rgba(10, 24, 50, 0.24) 100%)',
             }}
           />
           <div
             className="absolute inset-0"
             style={{
               background:
-                'linear-gradient(180deg, rgba(255,255,255,0.48) 0%, rgba(250,248,243,0.08) 52%, rgba(250,248,243,0.92) 100%)',
+                'linear-gradient(180deg, rgba(8, 19, 40, 0.44) 0%, rgba(8, 19, 40, 0.08) 45%, rgba(8, 19, 40, 0.72) 100%)',
             }}
           />
         </div>
 
-        <div className="relative z-10 max-w-4xl mx-auto px-6 py-8 md:py-12 space-y-6">
+        <div className="relative z-10 max-w-4xl mx-auto px-6 py-9 md:py-14 space-y-7">
           <div className="flex flex-wrap items-center justify-between gap-3 no-print">
             {!isPublicLanding ? (
               <button
                 type="button"
                 onClick={onBackToEditor}
-                className="inline-flex items-center gap-2 text-xs font-semibold hover:opacity-75 transition-opacity cursor-pointer"
-                style={{ color: palette.primary }}
+                className="inline-flex items-center gap-2 text-xs font-semibold text-white/90 hover:text-white transition-opacity cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 Retour à l’affiche
               </button>
             ) : (
-              <span className="text-xs font-medium text-[#4F4B43]">
+              <span className="text-xs font-medium text-white/85 drop-shadow-sm">
                 {state.associationName} · FMPOS UCAD · {state.electionDate}
               </span>
             )}
@@ -717,10 +743,9 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
               <button
                 type="button"
                 onClick={handleReplayIntro}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 bg-white/80 hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                style={{ color: palette.primary }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-white/25 bg-[#0A1934]/65 text-white hover:bg-[#0A1934]/85 backdrop-blur-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Activity className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                <Activity className="w-3.5 h-3.5" style={{ color: '#E8C574' }} />
                 <span>Intro ECG</span>
               </button>
 
@@ -728,17 +753,16 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                 type="button"
                 onClick={handleToggleSiteSound}
                 aria-label={soundEnabled ? 'Couper la musique' : 'Activer la musique'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 bg-white/80 hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                style={{ color: palette.primary }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-white/25 bg-[#0A1934]/65 text-white hover:bg-[#0A1934]/85 backdrop-blur-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {soundEnabled ? (
                   <>
-                    <Volume2 className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                    <Volume2 className="w-3.5 h-3.5" style={{ color: '#E8C574' }} />
                     <span>{needsAudioGesture ? 'Lancer le son' : 'Son activé'}</span>
                   </>
                 ) : (
                   <>
-                    <VolumeX className="w-3.5 h-3.5 text-[#6B665D]" />
+                    <VolumeX className="w-3.5 h-3.5 text-white/70" />
                     <span>Son coupé</span>
                   </>
                 )}
@@ -747,8 +771,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
               <button
                 type="button"
                 onClick={handleShare}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 bg-white/80 hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                style={{ color: palette.primary }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-white/25 bg-[#0A1934]/65 text-white hover:bg-[#0A1934]/85 backdrop-blur-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Share2 className="w-3.5 h-3.5" />
                 <span>Partager</span>
@@ -756,31 +779,30 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 pt-1">
             <div className="space-y-2.5 max-w-2xl">
               {!isPublicLanding && (
-                <div className="text-xs font-medium text-[#4F4B43]">
+                <div className="text-xs font-medium text-white/80">
                   {state.associationName} · FMPOS UCAD · {state.electionDate}
                 </div>
               )}
 
               <h1
-                className="text-3xl md:text-5xl font-semibold tracking-tight leading-[1.12]"
+                className="text-3xl md:text-5xl font-semibold tracking-tight leading-[1.12] text-[#FFFDF8] drop-shadow-sm"
                 style={{
                   fontFamily: font.displayFamily,
-                  color: palette.primary,
                   textWrap: 'balance',
                 }}
               >
                 {state.candidateName}
               </h1>
 
-              <p className="text-sm md:text-base font-medium" style={{ color: palette.accent }}>
+              <p className="text-sm md:text-base font-medium text-[#EBD08A]">
                 {state.roleTitle} — {state.candidateSubtitle}
               </p>
 
               <p
-                className="text-lg md:text-xl italic leading-snug pt-1 text-[#24211D]"
+                className="text-lg md:text-xl italic leading-snug pt-1 text-[#F8F5EE]"
                 style={{ fontFamily: font.displayFamily }}
               >
                 « {state.slogan} »
@@ -792,32 +814,38 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                 logoUrl={state.logoUrl}
                 primaryColor={palette.primary}
                 accentColor={palette.accent}
-                size={84}
+                size={96}
+                inverted
                 ambientBeat
               />
             </div>
           </div>
 
-          {/* Delicate golden ECG motif hairline closing the masthead */}
-          <div aria-hidden="true" className="pt-1 flex items-center gap-3 opacity-70">
-            <div className="h-px flex-1" style={{ backgroundColor: `${palette.accent}55` }} />
-            <svg
-              width="76"
-              height="18"
-              viewBox="0 0 76 18"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              className="shrink-0"
-            >
-              <path
-                d="M1 10H22L26 7.5L30 10H33.5L36.5 14L40.5 2L44.5 15.5L47.5 10H52L55.5 7.5L59 10H75"
-                stroke={palette.accent}
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <div className="h-px flex-1" style={{ backgroundColor: `${palette.accent}55` }} />
+          {/* Delicate golden ECG motif hairline & subtle FMPOS architectural credit */}
+          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div aria-hidden="true" className="flex items-center gap-3 flex-1 opacity-85">
+              <div className="h-px flex-1 bg-[#E8C574]/45" />
+              <svg
+                width="76"
+                height="18"
+                viewBox="0 0 76 18"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                className="shrink-0"
+              >
+                <path
+                  d="M1 10H22L26 7.5L30 10H33.5L36.5 14L40.5 2L44.5 15.5L47.5 10H52L55.5 7.5L59 10H75"
+                  stroke="#E8C574"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <div className="h-px w-10 bg-[#E8C574]/45" />
+            </div>
+            <span className="text-[11px] font-medium text-white/75 tracking-wide">
+              Faculté de Médecine, de Pharmacie et d’Odontologie · UCAD Dakar
+            </span>
           </div>
         </div>
       </header>

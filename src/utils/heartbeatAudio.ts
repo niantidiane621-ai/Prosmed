@@ -1,20 +1,18 @@
 /**
- * Physiological Cardiac Sound Synthesizer (S1 "LUB" + S2 "DUB")
- * Designed to trigger in exact millisecond synchronization with the
- * live canvas ECG P-Q-R-S-T waveform and beating heart inside the PROSMED emblem.
+ * Authentic Cardiology Stethoscope Heartbeat Synthesizer (S1 "LUB" + S2 "DUB")
+ * Tuned for both mobile phone speakers and headphones, locked to the exact
+ * QRS R-peak & T-wave of the live cardiac monitor ECG waveform.
  */
 
 export interface HeartbeatPulseOptions {
-  /** Intensity multiplier 0.5 .. 1.3 (allows dramatic crescendo toward beat 4) */
+  /** Intensity multiplier 0.5 .. 1.35 */
   intensity?: number;
-  /** Subtle warm golden chime resonance on R-peak for cinema elegance */
-  withChime?: boolean;
 }
 
 /**
- * Triggers one authentic physiological cardiac cycle (S1 LUB at t=0, S2 DUB at t=+275ms)
- * on the given AudioContext. Uses layered pitch-swept chest sub-bass, muffled valve-closure
- * impulse noise, and optional warm golden R-peak harmonic resonance.
+ * Triggers one deep, organic, realistic physiological cardiac cycle:
+ *  - S1 ("LUB") at t = 0ms   (mitral & tricuspid closure, synced with QRS R-peak)
+ *  - S2 ("DUB") at t = +255ms (aortic & pulmonary closure, end-systole)
  */
 export function triggerHeartbeatSound(
   ctx: AudioContext,
@@ -22,70 +20,79 @@ export function triggerHeartbeatSound(
   options: HeartbeatPulseOptions = {}
 ): void {
   if (ctx.state !== 'running') return;
-  const intensity = Math.max(0.4, Math.min(1.35, options.intensity ?? 1.0));
-  const withChime = options.withChime ?? true;
-  const now = ctx.currentTime + 0.008;
+  const intensity = Math.max(0.45, Math.min(1.35, options.intensity ?? 1.0));
+  const now = ctx.currentTime + 0.006;
 
-  const scheduleThump = (
+  // Soft warm bus saturation for organic stethoscope chest-cavity feel
+  const bus = ctx.createGain();
+  bus.gain.setValueAtTime(1.0, now);
+  bus.connect(destination);
+
+  const scheduleChestBeat = (
     startTime: number,
-    startHz: number,
-    endHz: number,
+    lowStartHz: number,
+    lowEndHz: number,
+    midStartHz: number,
+    midEndHz: number,
     durationSec: number,
     gainLevel: number,
-    noiseFreq: number
+    valveBandHz: number
   ) => {
-    // 1. Deep chest-cavity fundamental thump (low-frequency membrane resonance)
-    const osc = ctx.createOscillator();
-    const oscGain = ctx.createGain();
-    const lowpass = ctx.createBiquadFilter();
-    lowpass.type = 'lowpass';
-    lowpass.frequency.setValueAtTime(145, startTime);
-    lowpass.Q.setValueAtTime(1.1, startTime);
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(startHz, startTime);
-    osc.frequency.exponentialRampToValueAtTime(endHz, startTime + durationSec * 0.72);
-
-    oscGain.gain.setValueAtTime(0.0001, startTime);
-    oscGain.gain.linearRampToValueAtTime(gainLevel, startTime + 0.016);
-    oscGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
-
-    osc.connect(lowpass);
-    lowpass.connect(oscGain);
-    oscGain.connect(destination);
-
-    osc.start(startTime);
-    osc.stop(startTime + durationSec + 0.02);
-
-    // 2. Warm chest-wall sub harmonic for tactile low-end weight on phones & speakers
+    // Layer 1: Deep sub-bass chest wall resonance (felt on headphones & speakers)
     const subOsc = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    subOsc.type = 'triangle';
-    subOsc.frequency.setValueAtTime(startHz * 1.48, startTime);
-    subOsc.frequency.exponentialRampToValueAtTime(endHz * 1.15, startTime + durationSec * 0.55);
-
     const subLp = ctx.createBiquadFilter();
+    const subGain = ctx.createGain();
+
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(lowStartHz, startTime);
+    subOsc.frequency.exponentialRampToValueAtTime(lowEndHz, startTime + durationSec * 0.68);
+
     subLp.type = 'lowpass';
-    subLp.frequency.setValueAtTime(160, startTime);
+    subLp.frequency.setValueAtTime(140, startTime);
 
     subGain.gain.setValueAtTime(0.0001, startTime);
-    subGain.gain.linearRampToValueAtTime(gainLevel * 0.36, startTime + 0.012);
-    subGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.8);
+    subGain.gain.linearRampToValueAtTime(gainLevel * 0.95, startTime + 0.018);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
 
     subOsc.connect(subLp);
     subLp.connect(subGain);
-    subGain.connect(destination);
-
+    subGain.connect(bus);
     subOsc.start(startTime);
-    subOsc.stop(startTime + durationSec + 0.02);
+    subOsc.stop(startTime + durationSec + 0.025);
 
-    // 3. Muffled valve-closure acoustic impulse (short filtered noise burst)
-    const noiseLen = Math.max(256, Math.floor(ctx.sampleRate * 0.075));
+    // Layer 2: Warm upper-bass harmonic body (clearly audible on smartphone speakers!)
+    const midOsc = ctx.createOscillator();
+    const midLp = ctx.createBiquadFilter();
+    const midGain = ctx.createGain();
+
+    midOsc.type = 'triangle';
+    midOsc.frequency.setValueAtTime(midStartHz, startTime);
+    midOsc.frequency.exponentialRampToValueAtTime(midEndHz, startTime + durationSec * 0.58);
+
+    midLp.type = 'lowpass';
+    midLp.frequency.setValueAtTime(220, startTime);
+    midLp.Q.setValueAtTime(1.2, startTime);
+
+    midGain.gain.setValueAtTime(0.0001, startTime);
+    midGain.gain.linearRampToValueAtTime(gainLevel * 0.55, startTime + 0.014);
+    midGain.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.82);
+
+    midOsc.connect(midLp);
+    midLp.connect(midGain);
+    midGain.connect(bus);
+    midOsc.start(startTime);
+    midOsc.stop(startTime + durationSec + 0.025);
+
+    // Layer 3: Organic muffled valvular-closure acoustic pulse (band-passed chest noise)
+    const noiseLen = Math.max(256, Math.floor(ctx.sampleRate * 0.088));
     const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
     const data = noiseBuf.getChannelData(0);
+    let lpState = 0;
     for (let i = 0; i < noiseLen; i++) {
       const env = Math.sin((i / noiseLen) * Math.PI);
-      data[i] = (Math.random() * 2 - 1) * env;
+      const raw = Math.random() * 2 - 1;
+      lpState = lpState * 0.72 + raw * 0.28;
+      data[i] = lpState * env;
     }
 
     const noiseSrc = ctx.createBufferSource();
@@ -93,56 +100,38 @@ export function triggerHeartbeatSound(
 
     const band = ctx.createBiquadFilter();
     band.type = 'bandpass';
-    band.frequency.setValueAtTime(noiseFreq, startTime);
-    band.Q.setValueAtTime(1.4, startTime);
+    band.frequency.setValueAtTime(valveBandHz, startTime);
+    band.Q.setValueAtTime(1.5, startTime);
 
     const noiseGain = ctx.createGain();
     noiseGain.gain.setValueAtTime(0.0001, startTime);
-    noiseGain.gain.linearRampToValueAtTime(gainLevel * 0.28, startTime + 0.014);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.075);
+    noiseGain.gain.linearRampToValueAtTime(gainLevel * 0.52, startTime + 0.016);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.088);
 
     noiseSrc.connect(band);
     band.connect(noiseGain);
-    noiseGain.connect(destination);
-
+    noiseGain.connect(bus);
     noiseSrc.start(startTime);
-    noiseSrc.stop(startTime + 0.09);
+    noiseSrc.stop(startTime + 0.1);
   };
 
-  // S1 ("LUB") — mitral & tricuspid closure, synced with QRS R-peak
-  scheduleThump(now, 66, 34, 0.19, 0.92 * intensity, 92);
+  // S1 ("LUB") — rich, deep, full-bodied primary contraction beat
+  scheduleChestBeat(now, 74, 36, 122, 66, 0.21, 1.05 * intensity, 108);
 
-  // S2 ("DUB") — aortic & pulmonary closure, 265ms later at end-systole
-  scheduleThump(now + 0.265, 86, 46, 0.14, 0.64 * intensity, 128);
-
-  // Subtle cinematic golden ECG R-peak resonance (soft musical Eb5/Bb5 shimmer)
-  if (withChime) {
-    const chime = ctx.createOscillator();
-    const chimeGain = ctx.createGain();
-    chime.type = 'sine';
-    chime.frequency.setValueAtTime(622.25, now); // Eb5 — matches Symphonie 106 key (Eb major / C minor)!
-
-    chimeGain.gain.setValueAtTime(0.0001, now);
-    chimeGain.gain.linearRampToValueAtTime(0.042 * intensity, now + 0.015);
-    chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
-
-    chime.connect(chimeGain);
-    chimeGain.connect(destination);
-    chime.start(now);
-    chime.stop(now + 0.45);
-  }
+  // S2 ("DUB") — crisper, tighter secondary valve closure 255ms later
+  scheduleChestBeat(now + 0.255, 96, 52, 152, 86, 0.145, 0.76 * intensity, 148);
 }
 
 /**
- * Evaluates a physiologically authentic P-Q-R-S-T electrocardiogram voltage
- * in range [-0.35 .. +1.05] for a normalized cardiac cycle phase u in [0, 1).
+ * Evaluates a physiologically authentic Lead-II P-Q-R-S-T electrocardiogram voltage
+ * in range [-0.35 .. +1.08] for a normalized cardiac cycle phase u in [0, 1).
  *
- * Timing map (matches S1 at u = 0.24 and S2 at u = 0.52):
- *  - P wave (atrial depolarization):      u ≈ 0.11
+ * Timing map (matches S1 at u = 0.24 and S2 at u = 0.505):
+ *  - P wave (atrial depolarization):      u ≈ 0.115
  *  - Q dip  (septal depolarization):      u ≈ 0.205
- *  - R peak (ventricular depolarization): u ≈ 0.24  <-- S1 LUB & heart systole peak!
- *  - S dip  (late ventricular):           u ≈ 0.28
- *  - T wave (ventricular repolarization): u ≈ 0.50  <-- S2 DUB!
+ *  - R peak (ventricular depolarization): u ≈ 0.24   <-- S1 LUB & heart systole peak!
+ *  - S dip  (late ventricular):           u ≈ 0.276
+ *  - T wave (ventricular repolarization): u ≈ 0.495  <-- S2 DUB!
  */
 export function evaluateEcgWaveform(phase: number): number {
   const u = ((phase % 1) + 1) % 1;
@@ -151,19 +140,19 @@ export function evaluateEcgWaveform(phase: number): number {
     return amp * Math.exp(-0.5 * d * d);
   };
 
-  const pWave = gauss(0.11, 0.026, 0.14);
-  const qDip = gauss(0.206, 0.011, -0.15);
-  const rPeak = gauss(0.24, 0.013, 1.04);
-  const sDip = gauss(0.278, 0.014, -0.28);
-  const tWave = gauss(0.495, 0.046, 0.25);
+  const pWave = gauss(0.115, 0.025, 0.14);
+  const qDip = gauss(0.205, 0.01, -0.16);
+  const rPeak = gauss(0.24, 0.012, 1.08);
+  const sDip = gauss(0.276, 0.013, -0.3);
+  const tWave = gauss(0.495, 0.044, 0.26);
 
   return pWave + qDip + rPeak + sDip + tWave;
 }
 
 /**
  * Evaluates the mechanical beating-heart scale bump [0..1] synchronized with S1 (u=0.24)
- * and S2 (u=0.52) so the crimson heart inside the PROSMED logo visibly thumps in lockstep
- * with both the audio LUB-DUB and the canvas ECG trace.
+ * and S2 (u=0.505) so the crimson heart inside the PROSMED logo visibly contracts
+ * in exact lockstep with the LUB-DUB sound and live ECG monitor trace.
  */
 export function evaluateHeartBeatEnvelope(phase: number): {
   scaleBump: number;
@@ -173,21 +162,21 @@ export function evaluateHeartBeatEnvelope(phase: number): {
 
   // Primary strong systolic contraction (S1 at u = 0.24)
   let s1 = 0;
-  if (u >= 0.21 && u <= 0.44) {
-    const local = (u - 0.21) / 0.23;
-    s1 = local < 0.22 ? local / 0.22 : Math.pow(1 - (local - 0.22) / 0.78, 2.2);
+  if (u >= 0.21 && u <= 0.43) {
+    const local = (u - 0.21) / 0.22;
+    s1 = local < 0.2 ? local / 0.2 : Math.pow(1 - (local - 0.2) / 0.8, 2.3);
   }
 
-  // Secondary gentle recoil beat (S2 at u = 0.51)
+  // Secondary crisp recoil beat (S2 at u = 0.505)
   let s2 = 0;
-  if (u >= 0.48 && u <= 0.68) {
-    const local = (u - 0.48) / 0.2;
-    s2 = (local < 0.24 ? local / 0.24 : Math.pow(1 - (local - 0.24) / 0.76, 2.1)) * 0.48;
+  if (u >= 0.475 && u <= 0.67) {
+    const local = (u - 0.475) / 0.195;
+    s2 = (local < 0.22 ? local / 0.22 : Math.pow(1 - (local - 0.22) / 0.78, 2.1)) * 0.54;
   }
 
   const combined = Math.min(1, s1 + s2);
   return {
     scaleBump: combined,
-    glowIntensity: Math.min(1, s1 * 1.0 + s2 * 0.55),
+    glowIntensity: Math.min(1, s1 * 1.0 + s2 * 0.62),
   };
 }

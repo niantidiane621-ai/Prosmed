@@ -1,4 +1,5 @@
-import React, { useId } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
+import { evaluateEcgWaveform } from '../utils/heartbeatAudio';
 
 export const DEFAULT_EMBLEM_URL = '/assets/prosmed_106_emblem.jpg';
 export const DEFAULT_EMBLEM_SCALE = 1.125;
@@ -10,11 +11,151 @@ interface ProsmedEmblemProps {
   size?: number;
   inverted?: boolean;
   watermark?: boolean;
-  /** Real-time synchronized heartbeat intensity [0..1] driven by ECG clock */
+  /** Real-time synchronized heartbeat intensity [0..1] driven by intro ECG clock */
   heartbeatBump?: number;
-  /** Gentle ambient cardiac pulse for resting emblem in the page masthead */
+  /** Continuous phase (in cardiac cycles) for locking the inner-heart ECG monitor to the intro */
+  ecgClockCycles?: number;
+  /** Gentle ambient cardiac pulse + live sweeping ECG monitor inside the heart */
   ambientBeat?: boolean;
 }
+
+/**
+ * Real bedside-monitor style sweeping ECG oscilloscope rendered directly inside
+ * the crimson heart of the PROSMED 106 medallion (phosphor persistence + erase gap + glowing dot).
+ */
+const InnerHeartEcgMonitor: React.FC<{
+  ecgClockCycles?: number;
+  accentColor: string;
+}> = ({ ecgClockCycles, accentColor }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cyclesRef = useRef<number | undefined>(ecgClockCycles);
+  cyclesRef.current = ecgClockCycles;
+
+  useEffect(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+
+    const startAt = performance.now();
+    let rafId = 0;
+
+    const draw = (now: number) => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(40, Math.floor(rect.width));
+        const h = Math.max(18, Math.floor(rect.height));
+
+        if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+          canvas.width = Math.floor(w * dpr);
+          canvas.height = Math.floor(h * dpr);
+        }
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          ctx.clearRect(0, 0, w, h);
+
+          // True cardiac monitor sweep: 1 full sweep across the heart = 1.65 cardiac cycles
+          const cycles =
+            cyclesRef.current !== undefined
+              ? cyclesRef.current
+              : (now - startAt) / 1040;
+          const cyclesAcrossWidth = 1.45;
+          const headNorm = ((cycles / cyclesAcrossWidth) % 1 + 1) % 1;
+          const eraseGapNorm = 0.13; // realistic ICU monitor blanking bar ahead of cursor
+
+          const midY = h * 0.56;
+          const amp = h * 0.42;
+          const segments = Math.max(64, Math.floor(w * 1.25));
+
+          // Draw segmented trace with authentic phosphor decay behind the moving scan head
+          for (let i = 0; i < segments; i++) {
+            const x0 = (i / segments) * w;
+            const x1 = ((i + 1) / segments) * w;
+            const norm = i / segments;
+
+            // Distance behind the sweep head (wrapping around 0..1)
+            const distBehind = (headNorm - norm + 1) % 1;
+            // Erase gap immediately ahead of the scanning beam
+            if (distBehind > 1 - eraseGapNorm) continue;
+
+            // Phosphor persistence fades smoothly from bright head (distBehind=0) to tail
+            const persistence = Math.pow(1 - distBehind / (1 - eraseGapNorm), 1.45);
+            // Soft feather near left/right edges of the heart silhouette
+            const edgeFade = Math.min(1, Math.min(norm / 0.12, (1 - norm) / 0.12));
+            const alpha = Math.max(0.06, persistence * edgeFade);
+
+            const c0 = norm * cyclesAcrossWidth;
+            const c1 = ((i + 1) / segments) * cyclesAcrossWidth;
+            const y0 = midY - evaluateEcgWaveform(c0) * amp;
+            const y1 = midY - evaluateEcgWaveform(c1) * amp;
+
+            // Warm crimson-gold phosphor glow
+            ctx.strokeStyle = `rgba(255, 232, 166, ${(alpha * 0.95).toFixed(3)})`;
+            ctx.lineWidth = Math.max(1.2, h * 0.068);
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.stroke();
+          }
+
+          // Glowing scanning electron dot right at headNorm
+          const headX = headNorm * w;
+          const headY = midY - evaluateEcgWaveform(headNorm * cyclesAcrossWidth) * amp;
+          const dotEdge = Math.min(1, Math.min(headNorm / 0.08, (1 - headNorm) / 0.08));
+          if (dotEdge > 0.1) {
+            const haloR = Math.max(4, h * 0.24);
+            const g = ctx.createRadialGradient(headX, headY, 0, headX, headY, haloR);
+            g.addColorStop(0, `rgba(255, 255, 255, ${(0.98 * dotEdge).toFixed(3)})`);
+            g.addColorStop(0.42, `${accentColor}CC`);
+            g.addColorStop(1, 'rgba(255, 220, 140, 0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(headX, headY, haloR, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(headX, headY, Math.max(1.4, h * 0.065), 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          ctx.restore();
+        }
+      }
+
+      rafId = window.requestAnimationFrame(draw);
+    };
+
+    rafId = window.requestAnimationFrame(draw);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [accentColor]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      style={{
+        position: 'absolute',
+        left: '50%',
+        top: '51%',
+        width: '48%',
+        height: '25%',
+        transform: 'translate(-50%, -50%)',
+        pointerEvents: 'none',
+        filter: 'drop-shadow(0 0 4px rgba(255, 224, 142, 0.9))',
+      }}
+    />
+  );
+};
 
 function adjustHex(hex: string, amount: number): string {
   const clean = hex.replace('#', '');
@@ -29,7 +170,8 @@ function adjustHex(hex: string, amount: number): string {
  * Emblem component for PROSMED 2027 · Promotion 106.
  * Renders the circular heraldic medallion crest (heart, hands, caduceus,
  * graduation cap, laurel wreath, PROSMED 2027, 106) by default, supports
- * custom uploaded logos, live cardiac heartbeat animation, and vector watermarks.
+ * custom uploaded logos, live cardiac heartbeat + real inner-heart ECG monitor,
+ * and vector watermarks.
  */
 export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
   logoUrl,
@@ -39,6 +181,7 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
   inverted = false,
   watermark = false,
   heartbeatBump = 0,
+  ecgClockCycles,
   ambientBeat = false,
 }) => {
   const rawId = useId();
@@ -64,9 +207,10 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
   if (!watermark) {
     const bump = Math.max(0, Math.min(1, heartbeatBump));
     const liveActive = bump > 0.002;
-    const emblemScale = liveActive ? 1 + bump * 0.048 : 1;
-    const heartCoreScale = 1 + bump * 0.18;
-    const innerImgScale = DEFAULT_EMBLEM_SCALE * (1 + bump * 0.038);
+    const showInnerMonitor = ecgClockCycles !== undefined || ambientBeat || liveActive;
+    const emblemScale = liveActive ? 1 + bump * 0.052 : 1;
+    const heartCoreScale = 1 + bump * 0.2;
+    const innerImgScale = DEFAULT_EMBLEM_SCALE * (1 + bump * 0.042);
 
     return (
       <div
@@ -82,9 +226,9 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
           transform: liveActive ? `scale(${emblemScale.toFixed(4)})` : undefined,
           willChange: liveActive ? 'transform, box-shadow' : undefined,
           boxShadow: liveActive
-            ? `0 0 0 ${1 + bump * 1.6}px rgba(230, 196, 114, ${(0.55 + bump * 0.42).toFixed(3)}), 0 0 ${Math.round(18 + bump * 42)}px rgba(214, 72, 92, ${(0.22 + bump * 0.52).toFixed(3)}), 0 6px 24px rgba(0, 0, 0, 0.45)`
+            ? `0 0 0 ${1 + bump * 1.8}px rgba(230, 196, 114, ${(0.58 + bump * 0.4).toFixed(3)}), 0 0 ${Math.round(20 + bump * 46)}px rgba(214, 72, 92, ${(0.25 + bump * 0.54).toFixed(3)}), 0 6px 24px rgba(0, 0, 0, 0.45)`
             : inverted
-              ? '0 0 0 1px rgba(212, 175, 95, 0.5), 0 4px 14px rgba(0, 0, 0, 0.35)'
+              ? '0 0 0 1.5px rgba(230, 196, 114, 0.72), 0 6px 20px rgba(0, 0, 0, 0.4)'
               : '0 0 0 1px rgba(181, 139, 62, 0.45), 0 3px 10px rgba(17, 37, 69, 0.2)',
         }}
       >
@@ -99,7 +243,7 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
             transform: `scale(${innerImgScale.toFixed(4)})`,
             transformOrigin: '50% 51%',
             filter: liveActive
-              ? `brightness(${(1 + bump * 0.14).toFixed(3)}) saturate(${(1 + bump * 0.22).toFixed(3)})`
+              ? `brightness(${(1 + bump * 0.15).toFixed(3)}) saturate(${(1 + bump * 0.24).toFixed(3)})`
               : undefined,
             display: 'block',
           }}
@@ -125,6 +269,11 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
                 'radial-gradient(circle at 50% 48%, rgba(255, 224, 152, 0.88) 0%, rgba(235, 68, 96, 0.62) 45%, rgba(212, 175, 95, 0) 76%)',
             }}
           />
+        )}
+
+        {/* Real moving cardiac-monitor ECG sweeping right inside the crimson heart */}
+        {showInnerMonitor && (
+          <InnerHeartEcgMonitor ecgClockCycles={ecgClockCycles} accentColor={accentColor} />
         )}
       </div>
     );
