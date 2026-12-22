@@ -41,6 +41,7 @@ import {
 } from '../data/presets';
 import { ProsmedEmblem } from './ProsmedEmblem';
 import { ProgrammeIntroSplash } from './ProgrammeIntroSplash';
+import { LiveEcgMonitorLine } from './LiveEcgMonitorLine';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import { startBackgroundMusic } from '../utils/backgroundMusic';
 import { triggerHeartbeatSound } from '../utils/heartbeatAudio';
@@ -202,7 +203,61 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     musicActiveRef.current = false;
   }, []);
 
-  const ensureAudioContextRunning = useCallback(async (): Promise<AudioContext | null> => {
+  const kickSilentAudioBuffer = useCallback((ctx: AudioContext) => {
+    try {
+      const buf = ctx.createBuffer(1, 1, ctx.sampleRate);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore unlock kick errors
+    }
+  }, []);
+
+  const activateAudioGraphIfRunning = useCallback((ctx: AudioContext): boolean => {
+    if (unmountedRef.current || !soundEnabledRef.current) return false;
+    if (ctx.state !== 'running') return false;
+
+    if (!siteGainRef.current) {
+      const gainNode = ctx.createGain();
+      // Very hushed musical breath during the 6 heartbeats so every LUB-DUB stands out vividly,
+      // then swells dramatically to 1.0 on "Un cœur bat pour la 106" and settles to 0.48 for reading.
+      gainNode.gain.value = showIntroRef.current
+        ? symphonyCuedRef.current
+          ? 1.0
+          : 0.09
+        : 0.48;
+      gainNode.connect(ctx.destination);
+      siteGainRef.current = gainNode;
+    }
+    if (!heartbeatGainRef.current) {
+      const hbGain = ctx.createGain();
+      hbGain.gain.value = 1.45;
+      hbGain.connect(ctx.destination);
+      heartbeatGainRef.current = hbGain;
+    }
+
+    unlockedAtRef.current = Date.now();
+    setNeedsAudioGesture(false);
+
+    // Start the animated Symphonie 106 bed immediately upon running so audio is alive from second 0
+    if (!musicActiveRef.current && siteGainRef.current) {
+      musicActiveRef.current = true;
+      stopSiteMusicRef.current = startBackgroundMusic({
+        ctx,
+        destination: siteGainRef.current,
+        trackId: 'signature',
+        durationSec: 1800,
+        volumePercent: 64,
+        duckForVoice: false,
+      });
+    }
+
+    return true;
+  }, []);
+
+  const getOrCreateAudioContext = useCallback((): AudioContext | null => {
     if (unmountedRef.current || !soundEnabledRef.current) return null;
     if (typeof window === 'undefined') return null;
     const AudioCtx =
@@ -212,25 +267,13 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
     try {
       if (!siteAudioCtxRef.current || siteAudioCtxRef.current.state === 'closed') {
-        siteAudioCtxRef.current = new AudioCtx();
+        const ctx = new AudioCtx();
+        siteAudioCtxRef.current = ctx;
         siteGainRef.current = null;
         heartbeatGainRef.current = null;
-      }
-      const ctx = siteAudioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        setNeedsAudioGesture(true);
-        await ctx.resume();
-      }
-      if (unmountedRef.current || !soundEnabledRef.current) return null;
-      if (ctx.state !== 'running') {
-        setNeedsAudioGesture(true);
-        return null;
-      }
 
-      if (!siteGainRef.current) {
+        // Pre-wire gain buses upfront so heartbeats & music can fire the millisecond state === 'running'
         const gainNode = ctx.createGain();
-        // Very hushed musical breath during the 6 heartbeats so every LUB-DUB stands out vividly,
-        // then swells dramatically to 1.0 on "Un cœur bat pour la 106" and settles to 0.48 for reading.
         gainNode.gain.value = showIntroRef.current
           ? symphonyCuedRef.current
             ? 1.0
@@ -238,38 +281,59 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
           : 0.48;
         gainNode.connect(ctx.destination);
         siteGainRef.current = gainNode;
-      }
-      if (!heartbeatGainRef.current) {
+
         const hbGain = ctx.createGain();
         hbGain.gain.value = 1.45;
         hbGain.connect(ctx.destination);
         heartbeatGainRef.current = hbGain;
+
+        ctx.onstatechange = () => {
+          if (ctx.state === 'running' && !unmountedRef.current && soundEnabledRef.current) {
+            activateAudioGraphIfRunning(ctx);
+          }
+        };
+      }
+      return siteAudioCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, [activateAudioGraphIfRunning]);
+
+  const ensureAudioContextRunning = useCallback(async (): Promise<AudioContext | null> => {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return null;
+
+    try {
+      if (ctx.state === 'running') {
+        activateAudioGraphIfRunning(ctx);
+        return ctx;
       }
 
-      unlockedAtRef.current = Date.now();
-      setNeedsAudioGesture(false);
+      // Synchronously kick a silent buffer and call resume() (crucial for Safari/iOS & autoplay)
+      kickSilentAudioBuffer(ctx);
+      const resumePromise = ctx.resume().catch(() => {});
 
-      // Start the animated Symphonie 106 bed immediately upon opening so audio is alive from second 0
-      if (!musicActiveRef.current && siteGainRef.current) {
-        musicActiveRef.current = true;
-        stopSiteMusicRef.current = startBackgroundMusic({
-          ctx,
-          destination: siteGainRef.current,
-          trackId: 'signature',
-          durationSec: 1800,
-          volumePercent: 64,
-          duckForVoice: false,
-        });
+      // Never hang forever if browser autoplay policy holds resume() pending until a gesture
+      await Promise.race([
+        resumePromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 140)),
+      ]);
+
+      if (unmountedRef.current || !soundEnabledRef.current) return null;
+      if ((ctx.state as AudioContextState) === 'running') {
+        activateAudioGraphIfRunning(ctx);
+        return ctx;
       }
 
-      return ctx;
+      setNeedsAudioGesture(true);
+      return null;
     } catch {
       if (!unmountedRef.current) {
         setNeedsAudioGesture(true);
       }
       return null;
     }
-  }, []);
+  }, [activateAudioGraphIfRunning, getOrCreateAudioContext, kickSilentAudioBuffer]);
 
   const startSymphonyScore = useCallback(async () => {
     symphonyCuedRef.current = true;
@@ -295,7 +359,11 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     if (unmountedRef.current || !soundEnabledRef.current) return;
     const ctx = siteAudioCtxRef.current;
     const hbGain = heartbeatGainRef.current;
-    if (!ctx || !hbGain || ctx.state !== 'running') return;
+    if (!ctx || !hbGain) return;
+    if (ctx.state !== 'running') {
+      ctx.resume().catch(() => {});
+      return;
+    }
     triggerHeartbeatSound(ctx, hbGain, { intensity });
   }, []);
 
@@ -342,7 +410,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     void ensureAudioContextRunning();
   }, [ensureAudioContextRunning, stopSiteSound]);
 
-  // Attempt immediate synchronized audio startup & auto-unlock on first user gesture
+  // Activate sound immediately upon opening the site & synchronously unlock on the earliest possible interaction
   useEffect(() => {
     unmountedRef.current = false;
     void ensureAudioContextRunning().then((ctx) => {
@@ -351,34 +419,76 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
       }
     });
 
-    const unlockIfNeeded = () => {
+    const unlockSynchronously = (event?: Event) => {
       if (unmountedRef.current || !soundEnabledRef.current) return;
-      const ctxRunning = siteAudioCtxRef.current?.state === 'running';
-      if (!ctxRunning || (symphonyCuedRef.current && !musicActiveRef.current)) {
-        void handleUnlockAudio();
+      // Do not fight explicit clicks on the mute/unmute toggle button
+      if (event && event.target instanceof Element && event.target.closest('[data-sound-toggle="true"]')) {
+        return;
+      }
+      const ctx = getOrCreateAudioContext();
+      if (!ctx) return;
+      if (ctx.state !== 'running') {
+        kickSilentAudioBuffer(ctx);
+        ctx.resume().then(() => {
+          if (ctx.state === 'running') {
+            activateAudioGraphIfRunning(ctx);
+            if (symphonyCuedRef.current) {
+              void startSymphonyScore();
+            }
+          }
+        }).catch(() => {});
+      } else if (!musicActiveRef.current) {
+        activateAudioGraphIfRunning(ctx);
       }
     };
 
-    window.addEventListener('pointerdown', unlockIfNeeded, { passive: true });
-    window.addEventListener('touchstart', unlockIfNeeded, { passive: true });
-    window.addEventListener('click', unlockIfNeeded, { passive: true });
-    window.addEventListener('keydown', unlockIfNeeded, { passive: true });
+    const retryOnForeground = () => {
+      if (document.visibilityState === 'visible') {
+        unlockSynchronously();
+      }
+    };
+
+    const gestureEvents: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'touchstart',
+      'touchend',
+      'mousedown',
+      'click',
+      'keydown',
+      'wheel',
+    ];
+    gestureEvents.forEach((evt) =>
+      window.addEventListener(evt, unlockSynchronously, { capture: true, passive: true })
+    );
+    window.addEventListener('focus', unlockSynchronously, { passive: true });
+    window.addEventListener('pageshow', unlockSynchronously, { passive: true });
+    document.addEventListener('visibilitychange', retryOnForeground);
 
     return () => {
       unmountedRef.current = true;
-      window.removeEventListener('pointerdown', unlockIfNeeded);
-      window.removeEventListener('touchstart', unlockIfNeeded);
-      window.removeEventListener('click', unlockIfNeeded);
-      window.removeEventListener('keydown', unlockIfNeeded);
+      gestureEvents.forEach((evt) =>
+        window.removeEventListener(evt, unlockSynchronously, { capture: true })
+      );
+      window.removeEventListener('focus', unlockSynchronously);
+      window.removeEventListener('pageshow', unlockSynchronously);
+      document.removeEventListener('visibilitychange', retryOnForeground);
       stopSiteSound();
       const ctx = siteAudioCtxRef.current;
       if (ctx && ctx.state !== 'closed') {
+        ctx.onstatechange = null;
         window.setTimeout(() => {
           ctx.close().catch(() => {});
         }, 320);
       }
     };
-  }, [ensureAudioContextRunning, handleUnlockAudio, startSymphonyScore, stopSiteSound]);
+  }, [
+    activateAudioGraphIfRunning,
+    ensureAudioContextRunning,
+    getOrCreateAudioContext,
+    kickSilentAudioBuffer,
+    startSymphonyScore,
+    stopSiteSound,
+  ]);
 
   // Gently lower music to a calm reading ambiance once the opening splash opens into the site
   useEffect(() => {
@@ -751,6 +861,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
               <button
                 type="button"
+                data-sound-toggle="true"
                 onClick={handleToggleSiteSound}
                 aria-label={soundEnabled ? 'Couper la musique' : 'Activer la musique'}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-white/25 bg-[#0A1934]/65 text-white hover:bg-[#0A1934]/85 backdrop-blur-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -821,29 +932,12 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
             </div>
           </div>
 
-          {/* Delicate golden ECG motif hairline & subtle FMPOS architectural credit */}
-          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div aria-hidden="true" className="flex items-center gap-3 flex-1 opacity-85">
-              <div className="h-px flex-1 bg-[#E8C574]/45" />
-              <svg
-                width="76"
-                height="18"
-                viewBox="0 0 76 18"
-                fill="none"
-                xmlns="http://www.w3.org/2000/svg"
-                className="shrink-0"
-              >
-                <path
-                  d="M1 10H22L26 7.5L30 10H33.5L36.5 14L40.5 2L44.5 15.5L47.5 10H52L55.5 7.5L59 10H75"
-                  stroke="#E8C574"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              <div className="h-px w-10 bg-[#E8C574]/45" />
+          {/* Living crystal-clear cardiac monitor ECG line directly beneath "Tous unis..." */}
+          <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex-1 min-w-0">
+              <LiveEcgMonitorLine />
             </div>
-            <span className="text-[11px] font-medium text-white/75 tracking-wide">
+            <span className="text-[11px] font-medium text-white/80 tracking-wide shrink-0">
               Faculté de Médecine, de Pharmacie et d’Odontologie · UCAD Dakar
             </span>
           </div>
@@ -1272,7 +1366,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                     maxLength={80}
                     value={author}
                     onChange={(e) => setAuthor(e.target.value)}
-                    placeholder="Ex. Aminata D. — ou laissez vide pour rester anonyme"
+                    placeholder="Ex. Prési Hakim — ou laissez vide pour rester anonyme"
                     className="w-full px-3.5 py-2.5 text-sm rounded-md border border-black/15 bg-[#FAF9F6] focus:bg-white focus:outline-none focus:border-[#112545]"
                   />
                 </div>

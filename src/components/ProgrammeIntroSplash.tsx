@@ -291,7 +291,8 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
     if (wasBlocked && !needsAudioGesture && soundEnabled) {
       const elapsed = performance.now() - startTimeRef.current;
       if (elapsed < HEARTBEAT_PHASE_END_MS) {
-        startTimeRef.current = performance.now() - 60;
+        // Align just ahead of Beat 1 R-peak (~190ms) so the first LUB-DUB sounds instantaneously
+        startTimeRef.current = performance.now() - 190;
         lastFiredBeatRef.current = -1;
         symphonyStartedRef.current = false;
         setPhase('heartbeat');
@@ -354,6 +355,7 @@ export const ProgrammeIntroSplash: React.FC<ProgrammeIntroSplashProps> = ({
       {/* Quiet sound toggle in top-left */}
       <button
         type="button"
+        data-sound-toggle="true"
         onClick={(e) => {
           e.stopPropagation();
           onToggleSound();
