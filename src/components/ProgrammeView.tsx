@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -30,9 +31,11 @@ import type { CampaignState } from '../types/campaign';
 import {
   DEFAULT_AUTHORITIES_PHOTO_URL,
   EXTERNAL_RELATIONS_VITRINE_QUOTE,
+  FACULTY_COURTYARD_URL,
   GRATITUDE_LINES,
   GRATITUDE_TITLE,
   PARTNERS_INTRO,
+  PUBLIC_PROGRAMME_URL,
   resolveActiveFont,
   resolveActivePalette,
 } from '../data/presets';
@@ -40,6 +43,7 @@ import { ProsmedEmblem } from './ProsmedEmblem';
 import { ProgrammeIntroSplash } from './ProgrammeIntroSplash';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 import { startBackgroundMusic } from '../utils/backgroundMusic';
+import { triggerHeartbeatSound } from '../utils/heartbeatAudio';
 import type { SceneVoiceMap } from '../utils/sceneScripts';
 import {
   auth,
@@ -170,17 +174,22 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [sentConfirmation, setSentConfirmation] = useState(false);
 
-  // Opening animated intro splash (logo grows -> LA 106 reveal -> opens website)
+  // Opening animated intro splash (beating heart + ECG -> "Un cœur bat pour la 106" -> 106 -> Programme)
   const [showIntroSplash, setShowIntroSplash] = useState(true);
+  const [introReplayKey, setIntroReplayKey] = useState(0);
 
-  // Site-wide background soundtrack enabled by default (continuous from intro into the site)
+  // Synchronized site-wide audio engine:
+  // Stage 1: physiological heartbeat LUB-DUB synced to live ECG R-peaks
+  // Stage 2+: Symphonie 106 swells seamlessly on "Un cœur bat pour la 106" and continues into the site
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [needsAudioGesture, setNeedsAudioGesture] = useState(false);
   const siteAudioCtxRef = useRef<AudioContext | null>(null);
   const siteGainRef = useRef<GainNode | null>(null);
+  const heartbeatGainRef = useRef<GainNode | null>(null);
   const stopSiteMusicRef = useRef<(() => void) | null>(null);
   const soundEnabledRef = useRef(true);
   const musicActiveRef = useRef(false);
+  const symphonyCuedRef = useRef(false);
   const unlockedAtRef = useRef(0);
   const showIntroRef = useRef(true);
   const unmountedRef = useRef(false);
@@ -193,28 +202,29 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     musicActiveRef.current = false;
   }, []);
 
-  const startSiteSound = useCallback(async () => {
-    if (unmountedRef.current || !soundEnabledRef.current || musicActiveRef.current) return;
-    if (typeof window === 'undefined') return;
+  const ensureAudioContextRunning = useCallback(async (): Promise<AudioContext | null> => {
+    if (unmountedRef.current || !soundEnabledRef.current) return null;
+    if (typeof window === 'undefined') return null;
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) return null;
 
     try {
       if (!siteAudioCtxRef.current || siteAudioCtxRef.current.state === 'closed') {
         siteAudioCtxRef.current = new AudioCtx();
         siteGainRef.current = null;
+        heartbeatGainRef.current = null;
       }
       const ctx = siteAudioCtxRef.current;
       if (ctx.state === 'suspended') {
         setNeedsAudioGesture(true);
         await ctx.resume();
       }
-      if (unmountedRef.current || !soundEnabledRef.current || musicActiveRef.current) return;
+      if (unmountedRef.current || !soundEnabledRef.current) return null;
       if (ctx.state !== 'running') {
         setNeedsAudioGesture(true);
-        return;
+        return null;
       }
 
       if (!siteGainRef.current) {
@@ -222,35 +232,69 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         gainNode.gain.value = showIntroRef.current ? 1.0 : 0.46;
         gainNode.connect(ctx.destination);
         siteGainRef.current = gainNode;
-      } else {
-        siteGainRef.current.gain.setValueAtTime(
-          showIntroRef.current ? 1.0 : 0.46,
-          ctx.currentTime
-        );
+      }
+      if (!heartbeatGainRef.current) {
+        const hbGain = ctx.createGain();
+        hbGain.gain.value = 0.95;
+        hbGain.connect(ctx.destination);
+        heartbeatGainRef.current = hbGain;
       }
 
-      musicActiveRef.current = true;
       unlockedAtRef.current = Date.now();
-      stopSiteMusicRef.current = startBackgroundMusic({
-        ctx,
-        destination: siteGainRef.current,
-        trackId: 'signature',
-        durationSec: 1800,
-        volumePercent: 62,
-        duckForVoice: false,
-      });
       setNeedsAudioGesture(false);
+      return ctx;
     } catch {
       if (!unmountedRef.current) {
         setNeedsAudioGesture(true);
       }
+      return null;
     }
   }, []);
 
+  const startSymphonyScore = useCallback(async () => {
+    symphonyCuedRef.current = true;
+    if (unmountedRef.current || !soundEnabledRef.current || musicActiveRef.current) return;
+    const ctx = await ensureAudioContextRunning();
+    if (!ctx || !siteGainRef.current || unmountedRef.current || !soundEnabledRef.current || musicActiveRef.current) {
+      return;
+    }
+    siteGainRef.current.gain.setValueAtTime(
+      showIntroRef.current ? 1.0 : 0.46,
+      ctx.currentTime
+    );
+    musicActiveRef.current = true;
+    stopSiteMusicRef.current = startBackgroundMusic({
+      ctx,
+      destination: siteGainRef.current,
+      trackId: 'signature',
+      durationSec: 1800,
+      volumePercent: 62,
+      duckForVoice: false,
+    });
+  }, [ensureAudioContextRunning]);
+
+  const handleHeartbeatPulse = useCallback((intensity: number) => {
+    if (unmountedRef.current || !soundEnabledRef.current) return;
+    const ctx = siteAudioCtxRef.current;
+    const hbGain = heartbeatGainRef.current;
+    if (!ctx || !hbGain || ctx.state !== 'running') return;
+    triggerHeartbeatSound(ctx, hbGain, { intensity, withChime: true });
+  }, []);
+
+  const handleUnlockAudio = useCallback(async (): Promise<boolean> => {
+    const ctx = await ensureAudioContextRunning();
+    if (!ctx) return false;
+    if (symphonyCuedRef.current && !musicActiveRef.current) {
+      void startSymphonyScore();
+    }
+    return true;
+  }, [ensureAudioContextRunning, startSymphonyScore]);
+
   const handleToggleSiteSound = useCallback(() => {
     if (soundEnabledRef.current) {
-      if (!musicActiveRef.current || Date.now() - unlockedAtRef.current < 350) {
-        void startSiteSound();
+      const ctxRunning = siteAudioCtxRef.current?.state === 'running';
+      if (!ctxRunning || Date.now() - unlockedAtRef.current < 350) {
+        void handleUnlockAudio();
         return;
       }
       soundEnabledRef.current = false;
@@ -260,18 +304,35 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     } else {
       soundEnabledRef.current = true;
       setSoundEnabled(true);
-      void startSiteSound();
+      void handleUnlockAudio();
     }
-  }, [startSiteSound, stopSiteSound]);
+  }, [handleUnlockAudio, stopSiteSound]);
 
-  // Launch default-on soundtrack immediately & auto-unlock on the visitor's very first interaction
+  const handleReplayIntro = useCallback(() => {
+    stopSiteSound();
+    symphonyCuedRef.current = false;
+    soundEnabledRef.current = true;
+    setSoundEnabled(true);
+    showIntroRef.current = true;
+    setShowIntroSplash(true);
+    setIntroReplayKey((k) => k + 1);
+    void ensureAudioContextRunning();
+  }, [ensureAudioContextRunning, stopSiteSound]);
+
+  // Attempt immediate synchronized audio startup & auto-unlock on first user gesture
   useEffect(() => {
     unmountedRef.current = false;
-    void startSiteSound();
+    void ensureAudioContextRunning().then((ctx) => {
+      if (ctx && symphonyCuedRef.current && !musicActiveRef.current) {
+        void startSymphonyScore();
+      }
+    });
 
     const unlockIfNeeded = () => {
-      if (!unmountedRef.current && soundEnabledRef.current && !musicActiveRef.current) {
-        void startSiteSound();
+      if (unmountedRef.current || !soundEnabledRef.current) return;
+      const ctxRunning = siteAudioCtxRef.current?.state === 'running';
+      if (!ctxRunning || (symphonyCuedRef.current && !musicActiveRef.current)) {
+        void handleUnlockAudio();
       }
     };
 
@@ -294,7 +355,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         }, 320);
       }
     };
-  }, [startSiteSound, stopSiteSound]);
+  }, [ensureAudioContextRunning, handleUnlockAudio, startSymphonyScore, stopSiteSound]);
 
   // Gently lower music to a calm reading ambiance once the opening splash opens into the site
   useEffect(() => {
@@ -327,10 +388,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
 
   const adminSignedIn = isCandidateAdmin(currentUser);
 
-  const shareWebUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/programme`
-      : '/programme';
+  const shareWebUrl = PUBLIC_PROGRAMME_URL;
 
   const classifiedPartners = useMemo(
     () =>
@@ -583,6 +641,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
     >
       {showIntroSplash && (
         <ProgrammeIntroSplash
+          key={introReplayKey}
           logoUrl={state.logoUrl}
           primaryColor={palette.primary}
           accentColor={palette.accent}
@@ -592,7 +651,9 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
           soundEnabled={soundEnabled}
           needsAudioGesture={needsAudioGesture}
           onToggleSound={handleToggleSiteSound}
-          onUnlockAudio={() => void startSiteSound()}
+          onUnlockAudio={handleUnlockAudio}
+          onHeartbeatPulse={handleHeartbeatPulse}
+          onStartSymphony={() => void startSymphonyScore()}
           onComplete={() => setShowIntroSplash(false)}
         />
       )}
@@ -608,10 +669,34 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
         />
       </div>
 
-      {/* Single Clean Institutional Masthead (Zero Photos, Zero Redundant Cards) */}
-      <header className="border-b border-black/10 bg-white">
-        <div className="max-w-4xl mx-auto px-6 py-8 md:py-11 space-y-6">
-          <div className="flex items-center justify-between gap-4 no-print">
+      {/* Institutional Masthead with Architectural FMPOS UCAD Facade Watermark */}
+      <header className="relative overflow-hidden border-b border-black/10 bg-[#FAF8F3]">
+        {/* Architectural FMPOS facade in refined editorial filigrane */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+          <img
+            src={FACULTY_COURTYARD_URL}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-[28%_42%] opacity-[0.24] grayscale-[32%] contrast-[1.06]"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(100deg, rgba(250,248,243,0.95) 0%, rgba(250,248,243,0.84) 48%, rgba(250,248,243,0.62) 100%)',
+            }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(255,255,255,0.48) 0%, rgba(250,248,243,0.08) 52%, rgba(250,248,243,0.92) 100%)',
+            }}
+          />
+        </div>
+
+        <div className="relative z-10 max-w-4xl mx-auto px-6 py-8 md:py-12 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 no-print">
             {!isPublicLanding ? (
               <button
                 type="button"
@@ -623,17 +708,27 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                 Retour à l’affiche
               </button>
             ) : (
-              <span className="text-xs text-[#6B665D]">
-                {state.associationName} · {state.electionDate}
+              <span className="text-xs font-medium text-[#4F4B43]">
+                {state.associationName} · FMPOS UCAD · {state.electionDate}
               </span>
             )}
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                onClick={handleReplayIntro}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 bg-white/80 hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                style={{ color: palette.primary }}
+              >
+                <Activity className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                <span>Intro ECG</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleToggleSiteSound}
                 aria-label={soundEnabled ? 'Couper la musique' : 'Activer la musique'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 bg-white/80 hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 style={{ color: palette.primary }}
               >
                 {soundEnabled ? (
@@ -652,11 +747,11 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
               <button
                 type="button"
                 onClick={handleShare}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 hover:bg-[#FAF9F6] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-black/15 bg-white/80 hover:bg-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 style={{ color: palette.primary }}
               >
                 <Share2 className="w-3.5 h-3.5" />
-                Partager
+                <span>Partager</span>
               </button>
             </div>
           </div>
@@ -664,8 +759,8 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
             <div className="space-y-2.5 max-w-2xl">
               {!isPublicLanding && (
-                <div className="text-xs font-medium text-[#6B665D]">
-                  {state.associationName} · {state.electionDate}
+                <div className="text-xs font-medium text-[#4F4B43]">
+                  {state.associationName} · FMPOS UCAD · {state.electionDate}
                 </div>
               )}
 
@@ -685,7 +780,7 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
               </p>
 
               <p
-                className="text-lg md:text-xl italic leading-snug pt-1 text-[#2C2924]"
+                className="text-lg md:text-xl italic leading-snug pt-1 text-[#24211D]"
                 style={{ fontFamily: font.displayFamily }}
               >
                 « {state.slogan} »
@@ -697,9 +792,32 @@ export const ProgrammeView: React.FC<ProgrammeViewProps> = ({
                 logoUrl={state.logoUrl}
                 primaryColor={palette.primary}
                 accentColor={palette.accent}
-                size={76}
+                size={84}
+                ambientBeat
               />
             </div>
+          </div>
+
+          {/* Delicate golden ECG motif hairline closing the masthead */}
+          <div aria-hidden="true" className="pt-1 flex items-center gap-3 opacity-70">
+            <div className="h-px flex-1" style={{ backgroundColor: `${palette.accent}55` }} />
+            <svg
+              width="76"
+              height="18"
+              viewBox="0 0 76 18"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              className="shrink-0"
+            >
+              <path
+                d="M1 10H22L26 7.5L30 10H33.5L36.5 14L40.5 2L44.5 15.5L47.5 10H52L55.5 7.5L59 10H75"
+                stroke={palette.accent}
+                strokeWidth="1.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <div className="h-px flex-1" style={{ backgroundColor: `${palette.accent}55` }} />
           </div>
         </div>
       </header>

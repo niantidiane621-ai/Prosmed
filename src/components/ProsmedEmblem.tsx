@@ -10,6 +10,10 @@ interface ProsmedEmblemProps {
   size?: number;
   inverted?: boolean;
   watermark?: boolean;
+  /** Real-time synchronized heartbeat intensity [0..1] driven by ECG clock */
+  heartbeatBump?: number;
+  /** Gentle ambient cardiac pulse for resting emblem in the page masthead */
+  ambientBeat?: boolean;
 }
 
 function adjustHex(hex: string, amount: number): string {
@@ -25,7 +29,7 @@ function adjustHex(hex: string, amount: number): string {
  * Emblem component for PROSMED 2027 · Promotion 106.
  * Renders the circular heraldic medallion crest (heart, hands, caduceus,
  * graduation cap, laurel wreath, PROSMED 2027, 106) by default, supports
- * custom uploaded logos, and keeps a subtle vector silhouette for watermarks.
+ * custom uploaded logos, live cardiac heartbeat animation, and vector watermarks.
  */
 export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
   logoUrl,
@@ -34,6 +38,8 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
   size = 48,
   inverted = false,
   watermark = false,
+  heartbeatBump = 0,
+  ambientBeat = false,
 }) => {
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -56,8 +62,15 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
   }
 
   if (!watermark) {
+    const bump = Math.max(0, Math.min(1, heartbeatBump));
+    const liveActive = bump > 0.002;
+    const emblemScale = liveActive ? 1 + bump * 0.048 : 1;
+    const heartCoreScale = 1 + bump * 0.18;
+    const innerImgScale = DEFAULT_EMBLEM_SCALE * (1 + bump * 0.038);
+
     return (
       <div
+        className={ambientBeat && !liveActive ? 'animate-prosmed-ambient-beat' : undefined}
         style={{
           width: size,
           height: size,
@@ -66,9 +79,13 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
           position: 'relative',
           flexShrink: 0,
           backgroundColor: '#0A2142',
-          boxShadow: inverted
-            ? '0 0 0 1px rgba(212, 175, 95, 0.5), 0 4px 14px rgba(0, 0, 0, 0.35)'
-            : '0 0 0 1px rgba(181, 139, 62, 0.45), 0 3px 10px rgba(17, 37, 69, 0.2)',
+          transform: liveActive ? `scale(${emblemScale.toFixed(4)})` : undefined,
+          willChange: liveActive ? 'transform, box-shadow' : undefined,
+          boxShadow: liveActive
+            ? `0 0 0 ${1 + bump * 1.6}px rgba(230, 196, 114, ${(0.55 + bump * 0.42).toFixed(3)}), 0 0 ${Math.round(18 + bump * 42)}px rgba(214, 72, 92, ${(0.22 + bump * 0.52).toFixed(3)}), 0 6px 24px rgba(0, 0, 0, 0.45)`
+            : inverted
+              ? '0 0 0 1px rgba(212, 175, 95, 0.5), 0 4px 14px rgba(0, 0, 0, 0.35)'
+              : '0 0 0 1px rgba(181, 139, 62, 0.45), 0 3px 10px rgba(17, 37, 69, 0.2)',
         }}
       >
         <img
@@ -79,11 +96,36 @@ export const ProsmedEmblem: React.FC<ProsmedEmblemProps> = ({
             height: '100%',
             objectFit: 'cover',
             objectPosition: '50% 50%',
-            transform: `scale(${DEFAULT_EMBLEM_SCALE})`,
-            transformOrigin: '50% 50%',
+            transform: `scale(${innerImgScale.toFixed(4)})`,
+            transformOrigin: '50% 51%',
+            filter: liveActive
+              ? `brightness(${(1 + bump * 0.14).toFixed(3)}) saturate(${(1 + bump * 0.22).toFixed(3)})`
+              : undefined,
             display: 'block',
           }}
         />
+
+        {/* Living crimson-gold heart core glow aligned directly over the heart in the medallion */}
+        {(liveActive || ambientBeat) && (
+          <div
+            aria-hidden="true"
+            className={ambientBeat && !liveActive ? 'animate-prosmed-heart-glow' : undefined}
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50.5%',
+              width: '48%',
+              height: '44%',
+              transform: `translate(-50%, -50%) scale(${heartCoreScale.toFixed(4)})`,
+              borderRadius: '9999px',
+              pointerEvents: 'none',
+              mixBlendMode: 'screen',
+              opacity: liveActive ? Number((bump * 0.88).toFixed(3)) : undefined,
+              background:
+                'radial-gradient(circle at 50% 48%, rgba(255, 224, 152, 0.88) 0%, rgba(235, 68, 96, 0.62) 45%, rgba(212, 175, 95, 0) 76%)',
+            }}
+          />
+        )}
       </div>
     );
   }

@@ -448,6 +448,17 @@ export const JOURNEY_SLIDES: JourneySlide[] = [
     zoom: 1.08,
   },
   {
+    id: 'j-solid-link',
+    src: '/assets/aistudio/7D26E1E5-662F-4B36-ADB9-21B5FBB21AF1_a00cf1d2.jpeg',
+    chapter: 'Maroc · Sénégal',
+    title: 'Un lien solide',
+    story: 'Rencontre scientifique Maroc–Sénégal à la FMPOS : bâtir des ponts durables entre nos facultés et nos partenaires médicaux.',
+    lesson: 'Piste : ouvrir des échanges scientifiques et des opportunités internationales à la 106.',
+    offsetX: 54,
+    offsetY: 66,
+    zoom: 1.04,
+  },
+  {
     id: 'j-akatalks',
     src: '/assets/aistudio/IMG_6368_237f9f30.jpeg',
     chapter: 'Jeunesse',

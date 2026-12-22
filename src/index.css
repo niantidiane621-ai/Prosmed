@@ -143,6 +143,68 @@ body {
   }
 }
 
+@keyframes ecgShockwave {
+  0% {
+    opacity: 0.78;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.92);
+  }
+}
+
+@keyframes prosmedVerseReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.95);
+    filter: blur(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes prosmedAmbientBeat {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  10% {
+    transform: scale(1.032);
+  }
+  18% {
+    transform: scale(1);
+  }
+  26% {
+    transform: scale(1.018);
+  }
+  36% {
+    transform: scale(1);
+  }
+}
+
+@keyframes prosmedHeartGlow {
+  0%,
+  100% {
+    opacity: 0.08;
+  }
+  10% {
+    opacity: 0.62;
+  }
+  18% {
+    opacity: 0.14;
+  }
+  26% {
+    opacity: 0.36;
+  }
+  36% {
+    opacity: 0.08;
+  }
+}
+
 .animate-prosmed-logo {
   animation: prosmedLogoGrow 3.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
@@ -153,6 +215,26 @@ body {
 
 .animate-prosmed-halo-delayed {
   animation: prosmedHaloPulse 3.3s cubic-bezier(0.22, 1, 0.36, 1) 0.75s both;
+}
+
+.animate-ecg-shockwave {
+  animation: ecgShockwave 0.92s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-ecg-shockwave-gold {
+  animation: ecgShockwave 1.15s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+.animate-prosmed-verse {
+  animation: prosmedVerseReveal 1.35s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-prosmed-ambient-beat {
+  animation: prosmedAmbientBeat 2.4s ease-in-out infinite;
+}
+
+.animate-prosmed-heart-glow {
+  animation: prosmedHeartGlow 2.4s ease-in-out infinite;
 }
 
 .animate-prosmed-106 {
